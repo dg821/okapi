@@ -48,6 +48,14 @@ internet time or GPS time:
 - `gphoto2 --auto-detect` lists it; `gphoto2 --get-config shutterspeed` lists speeds.
 - Bulb mode (exposures over 30 s) is untested: plan files cap exposures at 30 s.
 
+## 6b. Bench tests without the telescope
+- `uv run okapi snap --exposure 2 --iso 1600` takes one frame and stores the RAW in `data/snaps/`;
+  it prints the decoded size, median, and how many pixels hit the maximum (saturation).
+- `uv run okapi snap --solve --focal-length 50` also plate-solves it blind. Give the focal length of
+  whatever lens you used (the default, 1200, is the telescope). It needs a frame with stars.
+- `uv run okapi solve some_photo.cr2 --focal-length 50` solves a RAW image already on disk, so you
+  can test the solver on any star-field RAW. Add `--ra DEG --dec DEG` (with `--radius`) to hint.
+
 ## 7. First run
 ```
 uv run okapi doctor --mount-port /dev/serial/by-id/<handset> --gps-port /dev/serial/by-id/<gps>

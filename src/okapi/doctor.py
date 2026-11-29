@@ -9,8 +9,11 @@ import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import astropy.units as u
+from astropy.time import Time
+from astropy.utils import iers
 
 from okapi.camera.gphoto import Runner, parse_shutter_choices
 from okapi.clock import Clock
@@ -172,3 +175,27 @@ def format_checks(checks: Sequence[Check]) -> str:
     bad = sum(c.status == FAIL for c in checks)
     lines.append(f"{len(checks)} checks, {bad} failed" if bad else f"{len(checks)} checks passed")
     return "\n".join(lines)
+
+
+def check_earth_orientation(now: Time | None = None, last_predicted: Time | None = None) -> Check:
+    """How current astropy's Earth-orientation table is. A stale one is usable (a fraction of an
+    arcsecond of error) but worth refreshing: ``uv lock --upgrade-package astropy-iers-data``."""
+    try:
+        if last_predicted is None:
+            table = iers.IERS_Auto.open()
+            last_predicted = cast(Time, Time(float(table["MJD"][-1]), format="mjd"))
+        when = now if now is not None else Time.now()
+        days = float((when - last_predicted).to_value(u.day))
+    except Exception as e:
+        return Check("iers", WARN, f"cannot read the Earth-orientation table: {e}")
+    if days <= 0:
+        return Check("iers", PASS, f"table covers dates through {last_predicted.iso[:10]}")
+    status = WARN if days > 90 else PASS
+    return Check(
+        "iers",
+        status,
+        f"table ends {days:.0f} days ago ({last_predicted.iso[:10]})",
+        "refresh with `uv lock --upgrade-package astropy-iers-data && uv sync --extra raw`"
+        if status == WARN
+        else "",
+    )

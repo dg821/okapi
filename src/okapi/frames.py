@@ -37,7 +37,7 @@ class FrameMetadata:
 
     @property
     def start_time(self) -> Time:
-        return Time(self.start_time_utc, format="isot", scale="utc")
+        return cast(Time, Time(self.start_time_utc, format="isot", scale="utc"))
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2, sort_keys=True)
