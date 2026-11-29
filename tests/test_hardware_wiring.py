@@ -50,3 +50,21 @@ def test_calibrate_reports_an_unopenable_serial_port_cleanly():
 def test_dry_run_still_works():
     r = CliRunner().invoke(app, ["calibrate", "--dry-run"])
     assert r.exit_code == 0 and "aligned on:" in r.stdout
+
+
+def test_recorder_hint_follows_the_aligned_mount_once_calibrated():
+    from okapi.mount.base import MountError
+
+    rec = TargetRecorder(_Inner())
+    star = SkyCoord(10 * u.deg, 20 * u.deg)
+    rec.slew_radec(star)
+    assert rec.hint() is star  # before calibration: the last commanded position
+    where = SkyCoord(100 * u.deg, -5 * u.deg)
+    rec.follow = lambda: where
+    assert rec.hint() is where  # after: where the aligned mount says it points
+
+    def broken():
+        raise MountError("no reply")
+
+    rec.follow = broken
+    assert rec.hint() is star  # a failed read falls back, it does not kill the solve

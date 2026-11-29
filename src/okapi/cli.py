@@ -16,8 +16,9 @@ from okapi import doctor as doc
 from okapi.astrometry.observation import Observation, read_observations
 from okapi.astrometry.timing import TimingError, estimate_time_offset
 from okapi.camera.base import CameraError, ExposureSettings
+from okapi.camera.fake import BrightnessCamera
 from okapi.camera.gphoto import GPhotoCamera, run_gphoto2
-from okapi.clock import SystemClock
+from okapi.clock import SimClock, SystemClock
 from okapi.coords import site_from_geodetic
 from okapi.hardware import make_hardware_rig
 from okapi.mount.base import MountError
@@ -26,10 +27,21 @@ from okapi.mount.transport import SerialTransport
 from okapi.orbits.fit import OrbitFitError, determine_orbit
 from okapi.orbits.simulate import geo_state
 from okapi.sensors.nmea import NmeaGps
+from okapi.session.calframes import CalFramesSpec, format_calframes, run_calframes
 from okapi.session.calibrate import CalibrationError
 from okapi.session.calibrate import calibrate as run_calibration
 from okapi.session.night import format_report, run_night
 from okapi.session.plan import NightPlan, PlanError, load_plan
+from okapi.session.scan import (
+    MODES,
+    ScanConfig,
+    ScanSpec,
+    estimate_duration,
+    field_of_view,
+    format_scan,
+    plan_tiles,
+    run_scan,
+)
 from okapi.sim import make_sim_rig, make_synscan_rig
 from okapi.sim_night import decode_npy, make_night_rig
 from okapi.solve.astap import AstapSolver, Optics
@@ -222,8 +234,8 @@ class _NightSetup:
     close: Callable[[], None]
 
 
-def _simulated_setup(plan: NightPlan) -> _NightSetup:
-    rig = make_night_rig(_sim_truth(plan))
+def _simulated_setup(satellites: list[Target]) -> _NightSetup:
+    rig = make_night_rig(satellites)
     return _NightSetup(
         rig.camera,
         rig.solver,
@@ -243,12 +255,9 @@ def _simulated_setup(plan: NightPlan) -> _NightSetup:
 
 def _hardware_setup(mount_port: str, gps_port: str, astap_path: str, fallback: Any) -> _NightSetup:
     hw = make_hardware_rig(mount_port=mount_port, gps_port=gps_port, astap_path=astap_path)
-    return _NightSetup(
-        hw.camera,
-        hw.solver,
-        hw.solver.decoder,
-        hw.clock,
-        lambda: run_calibration(
+
+    def calibrate_and_follow() -> Any:
+        report = run_calibration(
             mount=hw.mount,
             camera=hw.camera,
             solver=hw.solver,
@@ -256,9 +265,60 @@ def _hardware_setup(mount_port: str, gps_port: str, astap_path: str, fallback: A
             clock=hw.clock,
             settings=hw.settings,
             fallback_site=fallback,
-        ),
-        hw.close,
+        )
+        # From here on slews go through the pointing model, so hint the solver with where the
+        # aligned mount says it is pointing, not with the last star we centered.
+        hw.mount.follow = report.mount.get_radec
+        return report
+
+    return _NightSetup(
+        hw.camera, hw.solver, hw.solver.decoder, hw.clock, calibrate_and_follow, hw.close
     )
+
+
+def _fallback_site(lat: float | None, lon: float | None, height: float) -> Any:
+    if (lat is None) != (lon is None):
+        typer.echo("give both --fallback-lat and --fallback-lon", err=True)
+        raise typer.Exit(code=2)
+    if lat is None or lon is None:
+        return None
+    return site_from_geodetic(lat, lon, height)
+
+
+def _open_calibrated(
+    *,
+    dry_run: bool,
+    mount_port: str,
+    gps_port: str,
+    astap_path: str,
+    fallback: Any,
+    satellites: list[Target],
+) -> tuple[_NightSetup, Any]:
+    """Open the rig (real or simulated) and run the nightly calibration. Returns the setup, which
+    the caller must close, and the calibration report (its ``mount`` is the aligned mount)."""
+    if not dry_run and not (mount_port and gps_port):
+        typer.echo("give --mount-port and --gps-port, or use --dry-run", err=True)
+        raise typer.Exit(code=2)
+    try:
+        setup = (
+            _simulated_setup(satellites)
+            if dry_run
+            else _hardware_setup(mount_port, gps_port, astap_path, fallback)
+        )
+    except (MountError, OSError) as e:
+        typer.echo(f"could not open the hardware: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    try:
+        cal = setup.calibrate()
+    except CalibrationError as e:
+        setup.close()
+        typer.echo(f"calibration failed: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    except BaseException:
+        setup.close()
+        raise
+    _report(cal)
+    return setup, cal
 
 
 @app.command()
@@ -275,33 +335,15 @@ def night(
 ) -> None:
     """Run a night: calibrate, then stare at each target in the plan and fit orbits."""
     plan = _read_plan(plan_file)
-    if not dry_run and not (mount_port and gps_port):
-        typer.echo("give --mount-port and --gps-port, or use --dry-run", err=True)
-        raise typer.Exit(code=2)
-    if (fallback_lat is None) != (fallback_lon is None):
-        typer.echo("give both --fallback-lat and --fallback-lon", err=True)
-        raise typer.Exit(code=2)
-    fallback = (
-        site_from_geodetic(fallback_lat, fallback_lon, fallback_height)
-        if fallback_lat is not None and fallback_lon is not None
-        else None
+    setup, cal = _open_calibrated(
+        dry_run=dry_run,
+        mount_port=mount_port,
+        gps_port=gps_port,
+        astap_path=astap_path,
+        fallback=_fallback_site(fallback_lat, fallback_lon, fallback_height),
+        satellites=_sim_truth(plan) if dry_run else [],
     )
     try:
-        setup = (
-            _simulated_setup(plan)
-            if dry_run
-            else _hardware_setup(mount_port, gps_port, astap_path, fallback)
-        )
-    except (MountError, OSError) as e:
-        typer.echo(f"could not open the hardware: {e}", err=True)
-        raise typer.Exit(code=1) from e
-    try:
-        try:
-            cal = setup.calibrate()
-        except CalibrationError as e:
-            typer.echo(f"calibration failed: {e}", err=True)
-            raise typer.Exit(code=1) from e
-        _report(cal)
         report = run_night(
             plan=plan,
             mount=cal.mount,
@@ -515,3 +557,158 @@ def solve_command(
         raise typer.Exit(code=2)
     hint = SkyCoord(ra * u.deg, dec * u.deg) if ra is not None and dec is not None else None
     _run_solve(file, ExposureSettings(exposure * u.s, 1600), astap_path, focal_length, hint, radius)
+
+
+@app.command()
+def scan(
+    az_min: float = typer.Option(..., help="Start of the azimuth range, deg (north through east)"),
+    az_max: float = typer.Option(
+        ..., help="End of the azimuth range; below --az-min crosses north"
+    ),
+    alt_min: float = typer.Option(..., help="Lowest altitude to cover, deg"),
+    alt_max: float = typer.Option(..., help="Highest altitude to cover, deg"),
+    exposure: float = typer.Option(..., help="Frame time at each tile, seconds (30 or less)"),
+    mode: str = typer.Option(
+        "sidereal",
+        help="sidereal: track the sky, stars are points. "
+        "rate: hold Az/Alt (GEO rate), geostationary objects stay put and stars trail",
+    ),
+    iso: int = typer.Option(1600, help="ISO"),
+    frames: int = typer.Option(1, help="Frames at each tile"),
+    overlap: float = typer.Option(0.15, help="Fraction of overlap between neighbouring tiles"),
+    dither: float = typer.Option(0.0, help="Random offset of each extra frame, arcsec (0 = off)"),
+    focal_length: float = typer.Option(1200.0, help="Focal length in mm (sets the tile size)"),
+    solve: bool | None = typer.Option(
+        None,
+        "--solve/--no-solve",
+        help="Plate-solve each frame (default: on for sidereal, off for rate; "
+        "trailed stars rarely solve)",
+    ),
+    out: Path = typer.Option(Path("data/scan"), help="Output directory (resumes if it exists)"),
+    preview: bool = typer.Option(
+        False, "--preview", help="Print the tiles and a time estimate; touch no hardware."
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Run the scan in simulation."),
+    mount_port: str = typer.Option("", help="Hand control serial device"),
+    gps_port: str = typer.Option("", help="GPS NMEA serial device"),
+    astap_path: str = typer.Option("astap_cli", help="ASTAP command-line executable"),
+    fallback_lat: float | None = typer.Option(None, help="Site latitude if GPS has no fix"),
+    fallback_lon: float | None = typer.Option(None, help="Site longitude (east +)"),
+    fallback_height: float = typer.Option(0.0, help="Site height, metres"),
+) -> None:
+    """Scan an Az/Alt range: tile it with camera-sized fields and take frames at each tile."""
+    if mode not in MODES:
+        typer.echo(f"--mode must be one of: {', '.join(MODES)}", err=True)
+        raise typer.Exit(code=2)
+    try:
+        spec = ScanSpec(
+            az_min * u.deg,
+            az_max * u.deg,
+            alt_min * u.deg,
+            alt_max * u.deg,
+            fov=field_of_view(focal_length * u.mm),
+            exposure=exposure * u.s,
+            iso=iso,
+            frames_per_tile=frames,
+            overlap=overlap,
+            mode=mode,
+            dither=dither * u.arcsec,
+        )
+    except ValueError as e:
+        typer.echo(f"scan error: {e}", err=True)
+        raise typer.Exit(code=2) from e
+    tiles = plan_tiles(spec)
+    rows = max(t.row for t in tiles) + 1
+    seconds = estimate_duration(spec, len(tiles))
+    fov_w, fov_h = spec.fov
+    typer.echo(
+        f"field of view {fov_w.to_value(u.deg):.2f} x {fov_h.to_value(u.deg):.2f} deg; "
+        f"{len(tiles)} tiles in {rows} rows x {len(tiles) // rows} columns "
+        f"(about {seconds / 60:.0f} min, a rough estimate)"
+    )
+    if preview:
+        for t in tiles:
+            typer.echo(
+                f"tile {t.index:3d}  row {t.row} col {t.col}  "
+                f"az {t.az.to_value(u.deg):7.2f}  alt {t.alt.to_value(u.deg):6.2f}"
+            )
+        return
+    fallback = _fallback_site(fallback_lat, fallback_lon, fallback_height)
+    setup, cal = _open_calibrated(
+        dry_run=dry_run,
+        mount_port=mount_port,
+        gps_port=gps_port,
+        astap_path=astap_path,
+        fallback=fallback,
+        satellites=[],
+    )
+    try:
+        report = run_scan(
+            spec,
+            mount=cal.mount,
+            camera=setup.camera,
+            solver=setup.solver,
+            clock=setup.clock,
+            site=cal.site,
+            out_dir=out,
+            config=ScanConfig(solve=(mode == "sidereal") if solve is None else solve),
+            on_progress=typer.echo,
+        )
+    finally:
+        setup.close()
+    typer.echo(format_scan(report))
+    if report.aborted:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def calframes(
+    iso: int = typer.Option(1600, help="ISO: use the same as the light frames"),
+    darks: int = typer.Option(0, help="Number of dark frames (needs the telescope covered)"),
+    dark_exposure: float = typer.Option(20.0, help="Dark exposure: same as the lights, seconds"),
+    bias: int = typer.Option(0, help="Number of bias frames (shortest exposure, covered)"),
+    flats: int = typer.Option(0, help="Number of flat frames (needs an evenly lit aperture)"),
+    flat_exposure: float | None = typer.Option(
+        None, help="Flat exposure, seconds (default: found automatically)"
+    ),
+    out: Path = typer.Option(Path("data/scan"), help="Output directory (use the scan's)"),
+    yes: bool = typer.Option(False, "--yes", help="Do not stop to ask before each set."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Use a simulated camera."),
+) -> None:
+    """Take dark, bias and (optionally) flat frames for stacking. Needs only the camera."""
+    if not (darks or bias or flats):
+        typer.echo("ask for something: --darks N, --bias N and/or --flats N", err=True)
+        raise typer.Exit(code=2)
+    sim = BrightnessCamera(SimClock(Time("2026-06-21T04:30:00", scale="utc")))
+
+    def prompt(kind: str, message: str) -> None:
+        if dry_run:
+            sim.lit = kind == "flat"
+        if not yes and not dry_run:
+            typer.prompt(f"{message} Press Enter when ready", default="", show_default=False)
+
+    from okapi.solve.astap import rawpy_decoder
+
+    try:
+        spec = CalFramesSpec(
+            iso=iso,
+            darks=darks,
+            dark_exposure=dark_exposure * u.s,
+            bias=bias,
+            flats=flats,
+            flat_exposure=None if flat_exposure is None else flat_exposure * u.s,
+        )
+        report = run_calframes(
+            spec,
+            camera=sim if dry_run else _make_camera(),
+            out_dir=out,
+            decode=decode_npy if dry_run else rawpy_decoder(2),
+            prompt=prompt,
+        )
+    except ValueError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(code=2) from e
+    except CameraError as e:
+        typer.echo(f"camera error: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    typer.echo(format_calframes(report))

@@ -101,3 +101,15 @@ class FrameWriter:
         _atomic_write(image_path, image.data)
         _atomic_write(image_path.with_suffix(".json"), metadata.to_json().encode())
         return image_path
+
+
+def write_in_folder(directory: Path, stem: str, image: CapturedImage, sidecar: str) -> Path:
+    """Write ``stem`` + the image's extension and ``stem.json`` straight into ``directory``.
+
+    Stacking programs want one flat folder per kind of frame (lights, darks, flats, ...), not the
+    dated tree of ``FrameWriter``. Same order and atomicity: image first, then its sidecar."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{stem}{image.extension}"
+    _atomic_write(path, image.data)
+    _atomic_write(path.with_suffix(".json"), sidecar.encode())
+    return path

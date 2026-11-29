@@ -48,7 +48,7 @@ src/okapi/
 Added since: `astrometry/` (streak detection, observations, pipeline, identification), `orbits/`
 (two-body propagation, Gauss IOD, least-squares fit, simulator), `targets.py` (fixed, GEO slot,
 state vector, TLE via SGP4), `session/plan.py` and `session/night.py`, `sim_night.py` (a camera that
-renders stars and satellite streaks), `hardware.py` (real drivers wired together).
+renders stars and satellite streaks), `hardware.py` (real drivers wired together), `session/scan.py` and `session/calframes.py`.
 
 ## Phases
 
@@ -63,6 +63,7 @@ renders stars and satellite streaks), `hardware.py` (real drivers wired together
 | 6b Real-driver wiring | `okapi calibrate --mount-port --gps-port` builds SynScan + gphoto2 + ASTAP + NMEA GPS (`hardware.py`) | done; untested on hardware |
 | 8 Streak astrometry | Sidereal-stare frames: plate-solve, detect satellite streaks, measure endpoints and timestamps, write observations | done against synthetic frames (`astrometry/`): `process_frame` (decode, solve, detect, convert), observation JSON files, `SolveResult.wcs` from ASTAP. Chain frames to orbit tested end to end (GEO: 6 km, 0.5 m/s from five rendered frames). Not yet run on a real ASTAP `.wcs` or a real frame |
 | 9 Orbit determination | Two-body orbit fit to streak observations (`orbits/`): Gauss IOD, range-grid multi-start, weighted least squares with a ground constraint, formal covariance | done against simulated GEO and LEO; no real frames yet. J2 and other perturbations are not modelled, so it is valid for arcs of hours, not days |
+| 10 Scan mode | `okapi scan`: tile an Az/Alt range, sidereal or GEO-rate (hold Az/Alt), dithering, per-frame manifest for stacking; `okapi calframes`: darks, bias, optional flats (ADR 0006) | done against the simulator; nothing yet run on the mount |
 | 7 Bring-up | Hardware-in-the-loop tests (`-m hardware`), tune timing, verify A1-A5 | |
 
 ## Test strategy

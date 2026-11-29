@@ -19,5 +19,7 @@ Read PROJECT_PLAN.md before large changes; assumptions A1-A5 there are unverifie
 - Record non-obvious decisions as ADRs in docs/decisions/.
 - Night code is tested end to end through `okapi.sim_night` (a camera that renders stars and
   satellite streaks); add a simulator behavior and a test for every failure the real night can hit.
+- Scan mode (`session/scan.py`) and calibration frames (`session/calframes.py`) follow ADR 0006;
+  stacking is done by external software, fed by the manifest.
 - Orbit numerics are plain floats in km, s, rad (GCRS); astropy units appear at the boundary.
 - Captured data in data/ is never committed.

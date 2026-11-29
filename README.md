@@ -25,5 +25,14 @@ See PROJECT_PLAN.md for the plan-file format and what is still unverified on har
 Before the first night: `docs/pi-setup.md`, then `uv run okapi doctor --mount-port ... --gps-port ...`
 checks every part of the rig. `okapi timing` measures the shutter delay from a known satellite.
 
+Scanning an area and calibration frames (see docs/decisions/0006):
+
+    uv run okapi scan --az-min 90 --az-max 100 --alt-min 40 --alt-max 45 --exposure 15 --preview
+    uv run okapi scan ... --mode sidereal|rate --frames 3 --dither 20 --mount-port ... --gps-port ...
+    uv run okapi calframes --darks 20 --dark-exposure 15 --bias 20 --flats 20 --out data/scan
+
+`scan` writes `lights/` and `manifest.jsonl`; `calframes` adds `darks/ biases/ flats/` beside them for
+a stacking program (Siril, DeepSkyStacker). Stacking itself is not done here.
+
 Camera-only checks: `okapi snap` (take and inspect one frame) and `okapi solve FILE` (plate-solve a RAW
 file) work without the telescope; see docs/pi-setup.md.

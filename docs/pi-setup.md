@@ -64,6 +64,16 @@ uv run okapi mount-info /dev/serial/by-id/<handset>
 Then follow the bring-up checklist in PROJECT_PLAN.md. Use `tmux` so a dropped SSH session does
 not stop a night: `tmux new -s night`, run `okapi night ...`, detach with Ctrl-B then D.
 
+## 7b. Scanning an area, and dark/bias/flat frames
+- `uv run okapi scan --az-min 90 --az-max 100 --alt-min 40 --alt-max 45 --exposure 15 --preview`
+  lists the tiles and a rough time without touching anything. Drop `--preview` and add the ports to
+  run it. `--mode sidereal` tracks the stars, `--mode rate` holds Az/Alt (geostationary objects stay put).
+  `--frames N --dither 20` takes N frames per tile, each offset by up to 20 arcsec.
+- Run `uv run okapi calframes --darks 20 --dark-exposure 15 --bias 20 --out data/scan` with the
+  telescope capped (same ISO and exposure as the lights). Flats are optional: `--flats 20` with a
+  light panel or white tablet over the aperture; the exposure is found automatically.
+- The results (`lights/ darks/ biases/ flats/ manifest.jsonl`) go straight into Siril.
+
 ## 8. Measuring the shutter delay (do this once, on a clear night)
 1. Get a fresh TLE for a bright LEO satellite (the ISS, from celestrak.org) and a pass time.
 2. Run a plan that stares at the pass with short exposures (5-10 s) so each streak is a timed
