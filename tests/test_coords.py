@@ -1,3 +1,5 @@
+from typing import cast
+
 import astropy.units as u
 import pytest
 from astropy.coordinates import SkyCoord
@@ -7,7 +9,7 @@ from hypothesis import strategies as st
 
 from okapi.coords import AltAzPosition, altaz_to_radec, radec_to_altaz, site_from_geodetic
 
-T = Time("2026-06-21T04:00:00", scale="utc")
+T = cast(Time, Time("2026-06-21T04:00:00", scale="utc"))
 
 
 def test_polaris_altitude_is_about_latitude(site):

@@ -24,3 +24,6 @@ See PROJECT_PLAN.md for the plan-file format and what is still unverified on har
 
 Before the first night: `docs/pi-setup.md`, then `uv run okapi doctor --mount-port ... --gps-port ...`
 checks every part of the rig. `okapi timing` measures the shutter delay from a known satellite.
+
+Camera-only checks: `okapi snap` (take and inspect one frame) and `okapi solve FILE` (plate-solve a RAW
+file) work without the telescope; see docs/pi-setup.md.

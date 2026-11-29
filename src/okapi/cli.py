@@ -8,13 +8,15 @@ from typing import Any
 import astropy.units as u
 import numpy as np
 import typer
+from astropy.coordinates import SkyCoord
 from astropy.time import Time
 
-from okapi import __version__
+from okapi import __version__, bench
 from okapi import doctor as doc
 from okapi.astrometry.observation import Observation, read_observations
 from okapi.astrometry.timing import TimingError, estimate_time_offset
-from okapi.camera.gphoto import run_gphoto2
+from okapi.camera.base import CameraError, ExposureSettings
+from okapi.camera.gphoto import GPhotoCamera, run_gphoto2
 from okapi.clock import SystemClock
 from okapi.coords import site_from_geodetic
 from okapi.hardware import make_hardware_rig
@@ -30,6 +32,8 @@ from okapi.session.night import format_report, run_night
 from okapi.session.plan import NightPlan, PlanError, load_plan
 from okapi.sim import make_sim_rig, make_synscan_rig
 from okapi.sim_night import decode_npy, make_night_rig
+from okapi.solve.astap import AstapSolver, Optics
+from okapi.solve.base import SolveError, SolverProtocol
 from okapi.targets import GeoSlotTarget, StateTarget, Target, TleTarget, parse_tles
 
 app = typer.Typer(
@@ -383,6 +387,7 @@ def doctor(
 
         checks.append(doc.check_mount(read))
     checks.append(doc.check_astap(astap_path))
+    checks.append(doc.check_earth_orientation())
     data_dir.mkdir(parents=True, exist_ok=True)
     checks.append(doc.check_disk(data_dir))
     typer.echo(doc.format_checks(checks))
@@ -423,3 +428,90 @@ def timing(
         f"(scatter {res.scatter.to_value(u.s):.3f} s)"
     )
     typer.echo("positive = the shutter opened later than the recorded start time")
+
+
+def _make_camera() -> Any:
+    return GPhotoCamera(SystemClock())
+
+
+def _make_solver(
+    astap_path: str, focal_length: float, hint: SkyCoord | None, radius: float
+) -> SolverProtocol:
+    return AstapSolver(
+        astap_path=astap_path,
+        optics=Optics(focal_length=focal_length * u.mm),
+        hint=(lambda: hint) if hint is not None else None,
+        search_radius=radius * u.deg,
+    )
+
+
+@app.command()
+def snap(
+    exposure: float = typer.Option(2.0, help="Exposure, seconds"),
+    iso: int = typer.Option(1600, help="ISO"),
+    out: Path = typer.Option(Path("data/snaps"), help="Where to store the RAW file"),
+    solve: bool = typer.Option(False, "--solve", help="Also plate-solve the frame (blind)"),
+    focal_length: float = typer.Option(1200.0, help="Focal length in mm, for --solve"),
+    astap_path: str = typer.Option("astap_cli", help="ASTAP command-line executable"),
+) -> None:
+    """Take one frame with the camera (no telescope needed) and check what came out."""
+    settings = ExposureSettings(exposure * u.s, iso)
+    try:
+        from okapi.solve.astap import rawpy_decoder
+
+        result = bench.snap(_make_camera(), settings, out, rawpy_decoder(2))
+    except CameraError as e:
+        typer.echo(f"camera error: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    typer.echo(f"saved {result.path} ({result.size_bytes / 1e6:.1f} MB)")
+    if result.stats is not None:
+        st = result.stats
+        typer.echo(
+            f"decoded (binned 2x2): {st.shape[1]} x {st.shape[0]}, median {st.median:.0f}, "
+            f"max {st.maximum:.0f}, pixels at max {st.pixels_at_maximum}"
+        )
+        if st.pixels_at_maximum > 50:
+            typer.echo("warning: many saturated pixels; shorten the exposure or lower the ISO")
+    else:
+        typer.echo(f"could not decode the frame: {result.stats_error}", err=True)
+    if solve:
+        _run_solve(result.path, settings, astap_path, focal_length, None, 180.0)
+
+
+def _run_solve(
+    path: Path,
+    settings: ExposureSettings,
+    astap_path: str,
+    focal_length: float,
+    hint: SkyCoord | None,
+    radius: float,
+) -> None:
+    try:
+        rep = bench.solve_file(path, _make_solver(astap_path, focal_length, hint, radius), settings)
+    except (SolveError, OSError) as e:
+        typer.echo(f"solve failed: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    c = rep.center
+    typer.echo(
+        f"solved: RA {c.ra.to_string(u.hour, precision=1)}  "
+        f"Dec {c.dec.to_string(u.deg, precision=0)}  ({c.ra.deg:.4f}, {c.dec.deg:.4f} deg)"
+    )
+    typer.echo(f"pixel scale: {rep.pixel_scale.to_value(u.arcsec):.2f} arcsec/px (binned 2x2)")
+
+
+@app.command("solve")
+def solve_command(
+    file: Path = typer.Argument(..., help="A RAW image (.cr2) to plate-solve"),
+    focal_length: float = typer.Option(1200.0, help="Focal length in mm"),
+    ra: float | None = typer.Option(None, help="Hint: right ascension, degrees"),
+    dec: float | None = typer.Option(None, help="Hint: declination, degrees"),
+    radius: float = typer.Option(10.0, help="Search radius around the hint, degrees"),
+    exposure: float = typer.Option(2.0, help="Exposure recorded for the FITS header"),
+    astap_path: str = typer.Option("astap_cli", help="ASTAP command-line executable"),
+) -> None:
+    """Plate-solve an existing RAW image (blind unless --ra and --dec give a hint)."""
+    if (ra is None) != (dec is None):
+        typer.echo("give both --ra and --dec, or neither", err=True)
+        raise typer.Exit(code=2)
+    hint = SkyCoord(ra * u.deg, dec * u.deg) if ra is not None and dec is not None else None
+    _run_solve(file, ExposureSettings(exposure * u.s, 1600), astap_path, focal_length, hint, radius)

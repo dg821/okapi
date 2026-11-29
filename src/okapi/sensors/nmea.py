@@ -6,6 +6,7 @@ requires a checksum-valid RMC with status A and a GGA with quality > 0 for the s
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
 
 import astropy.units as u
 from astropy.time import Time
@@ -84,9 +85,8 @@ def _parse_rmc(f: list[str]) -> _Rmc | None:
 def _utc(date: str, hhmmss: str) -> Time:
     dd, mm, yy = int(date[0:2]), int(date[2:4]), int(date[4:6])
     year = 1900 + yy if yy >= 80 else 2000 + yy  # NMEA has 2-digit years; GPS epoch is 1980
-    return Time(
-        f"{year:04d}-{mm:02d}-{dd:02d}T{hhmmss[0:2]}:{hhmmss[2:4]}:{hhmmss[4:6]}", scale="utc"
-    )
+    stamp = f"{year:04d}-{mm:02d}-{dd:02d}T{hhmmss[0:2]}:{hhmmss[2:4]}:{hhmmss[4:6]}"
+    return cast(Time, Time(stamp, scale="utc"))
 
 
 class NmeaGps:

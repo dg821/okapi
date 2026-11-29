@@ -1,3 +1,5 @@
+from typing import cast
+
 import astropy.units as u
 from astropy.coordinates import EarthLocation
 from astropy.time import Time
@@ -109,3 +111,22 @@ def test_doctor_command_fails_when_something_is_wrong(tmp_path):
         ["doctor", "--skip-camera", "--astap-path", "/no/astap", "--data-dir", str(tmp_path)],
     )
     assert r.exit_code == 1 and "[FAIL] astap" in r.stdout
+
+
+def _t(text: str) -> Time:
+    return cast(Time, Time(text))
+
+
+def test_earth_orientation_table_age_is_graded():
+    now = _t("2026-11-28")
+    covered = d.check_earth_orientation(now, _t("2027-01-01"))
+    assert covered.status == d.PASS and "through 2027-01-01" in covered.detail
+    assert d.check_earth_orientation(now, _t("2026-10-25")).status == d.PASS
+    stale = d.check_earth_orientation(now, _t("2026-06-01"))
+    assert stale.status == d.WARN and "astropy-iers-data" in stale.fix
+
+
+def test_a_stale_table_does_not_stop_time_conversions():
+    import okapi  # noqa: F401  (importing the package relaxes astropy's staleness check)
+
+    assert Time("2031-01-01").ut1 is not None
