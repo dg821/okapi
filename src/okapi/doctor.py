@@ -183,7 +183,8 @@ def check_earth_orientation(now: Time | None = None, last_predicted: Time | None
     try:
         if last_predicted is None:
             table = iers.IERS_Auto.open()
-            last_predicted = cast(Time, Time(float(table["MJD"][-1]), format="mjd"))
+            mjd = u.Quantity(table["MJD"][-1]).to_value(u.day)
+            last_predicted = cast(Time, Time(mjd, format="mjd"))
         when = now if now is not None else Time.now()
         days = float((when - last_predicted).to_value(u.day))
     except Exception as e:
