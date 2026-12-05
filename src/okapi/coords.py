@@ -69,4 +69,7 @@ def radec_to_altaz(coord: SkyCoord, site: EarthLocation, t: Time) -> AltAzPositi
 
 def altaz_to_radec(pos: AltAzPosition, site: EarthLocation, t: Time) -> SkyCoord:
     aa = SkyCoord(az=pos.az, alt=pos.alt, frame=AltAz(obstime=t, location=site))
-    return cast(SkyCoord, aa.icrs)
+    icrs = cast(SkyCoord, aa.icrs)
+    # A plain ICRS coordinate: the transform leaves the observation time and site attached to
+    # it, and such a coordinate will not compare with one that has none.
+    return SkyCoord(icrs.ra, icrs.dec, frame="icrs")

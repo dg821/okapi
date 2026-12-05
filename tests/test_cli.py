@@ -1,3 +1,5 @@
+import pytest
+from astropy.time import Time
 from typer.testing import CliRunner
 
 from okapi import __version__
@@ -53,3 +55,92 @@ def test_mount_info_sends_only_queries():
     rig.mount.read_report()
     allowed = {b"K", b"V", b"m", b"J", b"z", b"t", b"w", b"h"}
     assert {c[:1] for c in rig.handset.commands} <= allowed
+
+
+# -- the solve hint, as RA/Dec or as Az/Alt ------------------------------------------------------
+def _solve_hint(*args):
+    """The hint `solve` would hand the solver, captured instead of running ASTAP."""
+    from unittest import mock
+
+    seen = {}
+
+    def fake(path, settings, astap, focal, hint, radius):
+        seen["hint"], seen["radius"] = hint, radius
+
+    with mock.patch("okapi.cli._run_solve", fake), mock.patch("pathlib.Path.stat") as st:
+        st.return_value.st_mtime = Time("2026-11-30T03:27:30").unix
+        r = CliRunner().invoke(app, ["solve", "x.cr2", *args])
+    return r, seen.get("hint")
+
+
+def test_solve_takes_an_ra_dec_hint_in_degrees_or_sexagesimal():
+    _, a = _solve_hint("--ra", "83.8208", "--dec", "-5.3911")
+    _, b = _solve_hint("--ra", "5h35m17s", "--dec", "-5d23m28s")
+    assert a is not None and b is not None and a.separation(b).arcsec < 5
+
+
+def test_solve_takes_an_az_alt_hint_and_turns_it_into_sky_for_the_site_and_time():
+    r, hint = _solve_hint(
+        "--az", "90", "--alt", "45", "--lat", "40", "--lon", "-105", "--time", "2026-11-30T03:27:30"
+    )
+    assert r.exit_code == 0, r.output
+    assert hint is not None and hint.dec.deg == pytest.approx(26.98, abs=0.05)
+    assert "az 90.00 alt 45.00" in r.output
+
+
+def test_an_az_alt_hint_without_a_time_uses_the_file_time_and_says_so():
+    r, hint = _solve_hint("--az", "90", "--alt", "45", "--lat", "40", "--lon", "-105")
+    assert r.exit_code == 0 and hint is not None
+    assert "modification date" in r.output
+
+
+@pytest.mark.parametrize(
+    "args, text",
+    [
+        (["--az", "90", "--alt", "45"], "--lat and --lon"),
+        (["--az", "90"], "both --az and --alt"),
+        (["--ra", "10"], "both --ra and --dec"),
+        (["--ra", "10", "--dec", "1", "--az", "1", "--alt", "2"], "not both"),
+        (["--ra", "junk", "--dec", "1"], "right ascension"),
+        (["--az", "1", "--alt", "99", "--lat", "40", "--lon", "1"], "altitude"),
+    ],
+)
+def test_bad_solve_hints_are_usage_errors(args, text):
+    r, _ = _solve_hint(*args)
+    assert r.exit_code == 2 and text in r.output
+
+
+# -- okapi focus -------------------------------------------------------------------------------
+def test_focus_dry_run_walks_through_the_best_focus_and_reports_it():
+    r = CliRunner().invoke(app, ["focus", "--dry-run"])
+    assert r.exit_code == 0, r.output
+    lines = [ln for ln in r.stdout.splitlines() if ln[:3].strip().isdigit()]
+    assert len(lines) == 11
+    assert "better" in lines[2] and "WORSE" in lines[8]
+    assert "smallest size" in r.stdout and "frame 6 of 11" in r.stdout
+
+
+def test_focus_dry_run_honours_a_frame_count():
+    r = CliRunner().invoke(app, ["focus", "--dry-run", "--frames", "3"])
+    assert r.exit_code == 0, r.output
+    assert len([ln for ln in r.stdout.splitlines() if ln[:3].strip().isdigit()]) == 3
+
+
+def test_focus_reports_a_camera_that_fails(monkeypatch):
+    from okapi.camera.fake import FakeCamera
+    from okapi.clock import SimClock
+
+    cam = FakeCamera(SimClock(Time("2026-06-21T04:30:00", scale="utc")), fail_after=0)
+    monkeypatch.setattr("okapi.cli._make_camera", lambda: cam)
+    r = CliRunner().invoke(app, ["focus", "--frames", "2"])
+    assert r.exit_code == 1 and "camera error" in r.output
+
+
+def test_focus_reports_a_frame_it_cannot_decode(monkeypatch):
+    from okapi.camera.fake import FakeCamera
+    from okapi.clock import SimClock
+
+    cam = FakeCamera(SimClock(Time("2026-06-21T04:30:00", scale="utc")))  # not a real RAW
+    monkeypatch.setattr("okapi.cli._make_camera", lambda: cam)
+    r = CliRunner().invoke(app, ["focus", "--frames", "1"])
+    assert r.exit_code == 1 and "could not read the frame" in r.output

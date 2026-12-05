@@ -46,7 +46,7 @@ src/okapi/
 ```
 
 Added since: `astrometry/` (streak detection, observations, pipeline, identification), `orbits/`
-(two-body propagation, Gauss IOD, least-squares fit, simulator), `targets.py` (fixed, GEO slot,
+(two-body propagation, Gauss IOD, least-squares fit, simulator), `direction.py` (typed RA/Dec/Az/Alt, ADR 0007), `focus.py` (star-size meter, ADR 0008), `targets.py` (fixed, Az/Alt, GEO slot,
 state vector, TLE via SGP4), `session/plan.py` and `session/night.py`, `sim_night.py` (a camera that
 renders stars and satellite streaks), `hardware.py` (real drivers wired together), `session/scan.py` and `session/calframes.py`.
 
@@ -165,7 +165,7 @@ ignored by the straight pixel mapping used for streak endpoints).
     uv run okapi orbit data/2026-11-21/raw/2026/11/21/*.obs.json --lat 40 --lon -105.3
 
 Re-running the same `night` command with the same `--out` resumes. A plan lists targets (kinds:
-`geo`, `star`, `fixed`, `tle`) with `count`, `interval_s`, `exposure_s`, `iso`, `start_offset_s`;
+`geo`, `star`, `fixed` (RA/Dec, degrees or text), `altaz`, `tle`) with `count`, `interval_s`, `exposure_s`, `iso`, `start_offset_s`;
 see `session/plan.py` for the format.
 
 ## What is still unverified on real hardware

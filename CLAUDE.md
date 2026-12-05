@@ -21,5 +21,7 @@ Read PROJECT_PLAN.md before large changes; assumptions A1-A5 there are unverifie
   satellite streaks); add a simulator behavior and a test for every failure the real night can hit.
 - Scan mode (`session/scan.py`) and calibration frames (`session/calframes.py`) follow ADR 0006;
   stacking is done by external software, fed by the manifest.
+- Any pointing a person types may be RA/Dec or Az/Alt (`direction.py`, ADR 0007); plain numbers are
+  degrees. Converting needs the site and a time.
 - Orbit numerics are plain floats in km, s, rad (GCRS); astropy units appear at the boundary.
 - Captured data in data/ is never committed.

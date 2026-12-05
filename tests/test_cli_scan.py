@@ -1,12 +1,14 @@
 import json
 
+import astropy.units as u
 from astropy.time import Time
 from typer.testing import CliRunner
 
 from okapi.camera.fake import BrightnessCamera
 from okapi.cli import app
 from okapi.clock import SimClock
-from okapi.sim_night import decode_npy
+from okapi.coords import AltAzPosition, altaz_to_radec
+from okapi.sim_night import decode_npy, make_night_rig
 
 AREA = ["--az-min", "100", "--az-max", "100.6", "--alt-min", "40", "--alt-max", "40.5"]
 
@@ -75,6 +77,62 @@ def test_scan_resumes_and_refuses_a_different_scan(tmp_path):
     assert again.exit_code == 0 and "frames taken: 0" in again.stdout
     other = run("scan", *AREA, "--exposure", "10", "--dry-run", "--out", out)
     assert other.exit_code == 1 and "different scan" in other.stdout
+
+
+# -- a region given in RA/Dec ---------------------------------------------------------------
+SKY = ["--ra-min", "5h30m", "--ra-max", "5h34m", "--dec-min", "-8", "--dec-max", "-5"]
+
+
+def test_preview_of_an_ra_dec_range_lists_tiles_in_ra_and_dec(tmp_path):
+    r = run("scan", *SKY, "--exposure", "20", "--preview", "--out", str(tmp_path / "o"))
+    assert r.exit_code == 0, r.output
+    assert "tile   0" in r.stdout and "dec" in r.stdout and "05:3" in r.stdout
+    assert "az " not in r.stdout.split("tile   0")[1]
+    assert not (tmp_path / "o").exists()
+
+
+def test_ra_dec_range_accepts_degrees_hours_and_sexagesimal_alike():
+    a = run("scan", *SKY, "--exposure", "20", "--preview")
+    b = run("scan", "--ra-min", "82.5", "--ra-max", "83.5", "--dec-min", "-8d", "--dec-max",
+            "-5:00:00", "--exposure", "20", "--preview")  # fmt: skip
+    assert a.exit_code == 0 and b.exit_code == 0
+    assert a.stdout.splitlines()[0] == b.stdout.splitlines()[0]
+
+
+def test_a_region_must_be_given_in_one_frame_and_complete():
+    both = run("scan", *SKY, *AREA, "--exposure", "20", "--preview")
+    assert both.exit_code == 2 and "not both" in both.output
+    none = run("scan", "--exposure", "20", "--preview")
+    assert none.exit_code == 2 and "give the region" in none.output
+    partial_sky = run("scan", "--ra-min", "5h", "--exposure", "20", "--preview")
+    assert partial_sky.exit_code == 2 and "needs all of --ra-min" in partial_sky.output
+    partial_altaz = run("scan", "--az-min", "5", "--exposure", "20", "--preview")
+    assert partial_altaz.exit_code == 2 and "needs all of --az-min" in partial_altaz.output
+
+
+def test_a_bad_ra_dec_is_a_usage_error_that_names_the_coordinate():
+    r = run("scan", "--ra-min", "junk", "--ra-max", "5h", "--dec-min", "0", "--dec-max", "3",
+            "--exposure", "20", "--preview")  # fmt: skip
+    assert r.exit_code == 2 and "right ascension" in r.output
+    r = run("scan", "--ra-min", "1h", "--ra-max", "2h", "--dec-min", "0", "--dec-max", "95",
+            "--exposure", "20", "--preview")  # fmt: skip
+    assert r.exit_code == 2 and "declination" in r.output
+
+
+def test_ra_dec_scan_dry_run_completes_in_both_modes(tmp_path):
+    # the simulated sky has az 100, alt 40 up at the start; take a small RA/Dec box around it
+    rig = make_night_rig()
+    c = altaz_to_radec(AltAzPosition(100 * u.deg, 40 * u.deg), rig.site, rig.clock.now())
+    ra, dec = c.ra.deg, c.dec.deg
+    box = ["--ra-min", f"{ra - 0.1:.4f}", "--ra-max", f"{ra + 0.1:.4f}",
+           "--dec-min", f"{dec - 0.1:.4f}", "--dec-max", f"{dec + 0.1:.4f}"]  # fmt: skip
+    for mode, solved in (("sidereal", "plate-solved: 1"), ("rate", "plate-solved: 0")):
+        out = tmp_path / mode
+        r = run("scan", *box, "--exposure", "20", "--mode", mode, "--dry-run", "--out", str(out))
+        assert r.exit_code == 0, r.output
+        assert "tiles: 1" in r.stdout and solved in r.stdout
+        rec = json.loads((out / "manifest.jsonl").read_text().splitlines()[0])
+        assert rec["mode"] == mode
 
 
 # -- calframes -----------------------------------------------------------------------------

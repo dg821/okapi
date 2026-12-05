@@ -68,3 +68,62 @@ class BrightnessCamera:
         image = CapturedImage(buf.getvalue(), ".npy", start, settings)
         self.captures.append(image)
         return image
+
+
+class DefocusCamera:
+    """A camera looking at a fixed star field whose focus changes from frame to frame (decode
+    with ``sim_night.decode_npy``).
+
+    ``sigma_for_frame(i)`` gives the Gaussian star width, in pixels, of the ``i``-th frame (from
+    0): the test or dry run decides how the "focuser" moves. A star's total light is the same at
+    any focus, so its peak falls as the star spreads, as it does on the real sensor.
+    """
+
+    def __init__(
+        self,
+        clock: Clock,
+        sigma_for_frame: Callable[[int], float],
+        *,
+        shape: tuple[int, int] = (300, 400),
+        n_stars: int = 40,
+        sky: float = 8192.0,
+        noise: float = 8.0,
+        seed: int = 0,
+    ) -> None:
+        self._clock = clock
+        self._sigma_for_frame = sigma_for_frame
+        self.shape, self._sky, self._noise, self._seed = shape, sky, noise, seed
+        rng = np.random.default_rng(seed)
+        h, w = shape
+        # keep stars apart and off the edges, so each can be measured
+        self._stars = [
+            (float(x), float(y), float(f))
+            for x, y, f in zip(
+                np.linspace(40, w - 40, n_stars) + rng.uniform(-6, 6, n_stars),
+                rng.permutation(np.linspace(40, h - 40, n_stars)),
+                rng.uniform(8000, 24000, n_stars),
+                strict=True,
+            )
+        ]
+        self.captures: list[CapturedImage] = []
+
+    def capture(self, settings: ExposureSettings) -> CapturedImage:
+        from okapi.astrometry.simulate import SimStar, render_frame
+
+        start = self._clock.now()
+        self._clock.sleep(settings.exposure_s)
+        sigma = self._sigma_for_frame(len(self.captures))
+        stars = [SimStar(x, y, f / (2 * np.pi * sigma**2)) for x, y, f in self._stars]
+        frame = render_frame(
+            self.shape,
+            stars=stars,
+            psf_sigma=sigma,
+            sky=self._sky,
+            noise=self._noise,
+            seed=self._seed + len(self.captures),
+        )
+        buf = io.BytesIO()
+        np.save(buf, frame.astype(np.float32))
+        image = CapturedImage(buf.getvalue(), ".npy", start, settings)
+        self.captures.append(image)
+        return image

@@ -11,13 +11,16 @@ import pytest
 from astropy.coordinates import SkyCoord
 from astropy.wcs import WCS
 
+from okapi.coords import AltAzPosition, altaz_to_radec, radec_to_altaz
 from okapi.session.calibrate import calibrate
 from okapi.session.scan import (
     ScanConfig,
     ScanSpec,
+    SkyScanSpec,
     estimate_duration,
     field_of_view,
     format_scan,
+    plan_sky_tiles,
     plan_tiles,
     run_scan,
     wcs_summary,
@@ -434,3 +437,171 @@ def test_a_tile_that_sets_before_its_turn_is_skipped_and_reported(tmp_path):
     # skipped tiles stay skipped on a resume
     again = scan(rig, cal, s, tmp_path)
     assert again.frames == 0 and set(again.skipped_tiles) == set(rep.skipped_tiles)
+
+
+# -- a region given in RA/Dec ---------------------------------------------------------------
+def sky_spec(**kw) -> SkyScanSpec:
+    base = dict(
+        ra_min=80 * u.deg,
+        ra_max=82 * u.deg,
+        dec_min=-2 * u.deg,
+        dec_max=0 * u.deg,
+        fov=FOV,
+        exposure=20 * u.s,
+    )
+    base.update(kw)
+    return SkyScanSpec(**base)  # type: ignore[arg-type]
+
+
+def _sky_points(s, n, seed=1):
+    rng = np.random.default_rng(seed)
+    ra = s.ra_min.to_value(u.deg) + rng.uniform(0, s.span_ra.to_value(u.deg), n)
+    dec = rng.uniform(s.dec_min.to_value(u.deg), s.dec_max.to_value(u.deg), n)
+    return SkyCoord((ra % 360) * u.deg, dec * u.deg)
+
+
+@pytest.mark.parametrize(
+    "ra_min, ra_max, dec_min, dec_max",
+    [
+        (80, 85, -5, 3),
+        (350, 10, 20, 26),
+        (10, 14, 60, 64),
+        (200, 203, -62, -57),
+        (50, 50.4, 10, 10.3),
+    ],
+)
+def test_sky_tiles_cover_every_point_whatever_the_camera_rotation(ra_min, ra_max, dec_min, dec_max):
+    s = sky_spec(
+        ra_min=ra_min * u.deg,
+        ra_max=ra_max * u.deg,
+        dec_min=dec_min * u.deg,
+        dec_max=dec_max * u.deg,
+    )
+    tiles = plan_sky_tiles(s)
+    centres = SkyCoord([t.ra for t in tiles], [t.dec for t in tiles])
+    # The frame turns against RA/Dec as the sky turns. A point is safe when it is within the
+    # circle inscribed in the frame (half the short side) of some tile: that holds at any angle.
+    reach = min(f.to_value(u.deg) for f in s.fov) / 2
+    pts = _sky_points(s, 600)
+    nearest = np.min([c.separation(pts).deg for c in centres], axis=0)
+    assert nearest.max() <= reach + 1e-6
+
+
+def test_sky_tiles_stay_inside_a_margin_of_the_requested_range():
+    s = sky_spec(ra_min=350 * u.deg, ra_max=10 * u.deg, dec_min=-1 * u.deg, dec_max=1 * u.deg)
+    tiles = plan_sky_tiles(s)
+    assert all(-1.4 < t.dec.to_value(u.deg) < 1.4 for t in tiles)
+    assert all(not (20 < t.ra.to_value(u.deg) < 340) for t in tiles)  # none on the far side
+
+
+def test_a_range_across_0h_has_the_right_span():
+    s = sky_spec(ra_min=350 * u.deg, ra_max=10 * u.deg)
+    assert s.span_ra.to_value(u.deg) == pytest.approx(20)
+    assert {round(t.ra.to_value(u.deg)) % 360 for t in plan_sky_tiles(s)} & {355, 0, 5}
+
+
+def test_a_sky_range_smaller_than_one_circle_is_one_centred_tile():
+    tiles = plan_sky_tiles(sky_spec(ra_max=80.1 * u.deg, dec_max=-1.9 * u.deg))
+    assert len(tiles) == 1
+    assert tiles[0].ra.to_value(u.deg) == pytest.approx(80.05, abs=0.01)
+
+
+def test_sky_rows_run_low_to_high_declination_and_are_swept_both_ways():
+    tiles = plan_sky_tiles(sky_spec(ra_max=85 * u.deg, dec_max=2 * u.deg))
+    rows = max(t.row for t in tiles) + 1
+    assert rows >= 3
+    assert [t.row for t in tiles] == sorted(t.row for t in tiles)
+    first = [t.ra.to_value(u.deg) for t in tiles if t.row == 0]
+    second = [t.ra.to_value(u.deg) for t in tiles if t.row == 1]
+    assert first == sorted(first) and second == sorted(second, reverse=True)
+
+
+def test_sky_columns_widen_in_ra_toward_the_pole():
+    def ra_step(dec_lo):
+        s = sky_spec(
+            ra_min=0 * u.deg,
+            ra_max=10 * u.deg,
+            dec_min=dec_lo * u.deg,
+            dec_max=(dec_lo + 1) * u.deg,
+        )
+        first, second = plan_sky_tiles(s)[:2]
+        return abs(second.ra.to_value(u.deg) - first.ra.to_value(u.deg))
+
+    assert ra_step(70) > 2 * ra_step(0)
+
+
+@pytest.mark.parametrize(
+    "kw, text",
+    [
+        (dict(dec_min=1 * u.deg, dec_max=0 * u.deg), "dec_min"),
+        (dict(dec_min=-90 * u.deg), "declination range"),
+        (dict(dec_max=89.5 * u.deg), "declination range"),
+        (dict(ra_max=80 * u.deg), "differ"),
+        (dict(mode="drift"), "mode"),
+        (dict(exposure=60 * u.s), "exposure"),
+        (dict(frames_per_tile=0), "frames_per_tile"),
+        (dict(dither=999 * u.arcsec), "dither"),
+    ],
+)
+def test_bad_sky_specs_are_rejected(kw, text):
+    with pytest.raises(ValueError, match=text):
+        sky_spec(**kw)
+
+
+def _sky_around(rig, cal, half=0.3):
+    """An RA/Dec box around where az 100, alt 40 is now, so it is up for the whole test."""
+    c = altaz_to_radec(AltAzPosition(100 * u.deg, 40 * u.deg), cal.site, rig.clock.now())
+    return dict(
+        ra_min=(c.ra.deg - half) * u.deg,
+        ra_max=(c.ra.deg + half) * u.deg,
+        dec_min=(c.dec.deg - half) * u.deg,
+        dec_max=(c.dec.deg + half) * u.deg,
+    )
+
+
+def test_a_sidereal_sky_scan_points_at_the_tiles_it_was_given_and_tracks_them(tmp_path):
+    rig, cal = make_rig()
+    s = sky_spec(**_sky_around(rig, cal))
+    tiles = plan_sky_tiles(s)
+    rep = scan(rig, cal, s, tmp_path)
+    assert rep.aborted is None and rep.frames == len(tiles) and rep.solved == len(tiles)
+    recs = manifest(tmp_path)
+    for rec, tile in zip(recs, tiles, strict=True):
+        # the nominal centre is exactly the requested RA/Dec, not a round trip through Az/Alt
+        assert rec["nominal_ra_deg"] == pytest.approx(tile.ra.to_value(u.deg), abs=1e-9)
+        assert rec["nominal_dec_deg"] == pytest.approx(tile.dec.to_value(u.deg), abs=1e-9)
+        assert rec["tracking"] is True and rec["solved"] is True
+        assert sep_arcsec(rec) < 120
+        assert np.isfinite(rec["tile_az_deg"]) and np.isfinite(rec["tile_alt_deg"])
+    saved = json.loads((tmp_path / "scan_state.json").read_text())
+    assert saved["spec"]["ra_min_deg"] == pytest.approx(s.ra_min.to_value(u.deg))
+    assert "ra_deg" in saved["tiles"][0] and "az_deg" in saved["tiles"][0]
+
+
+def test_a_rate_sky_scan_holds_the_horizon_position_the_region_had_at_the_start(tmp_path):
+    rig, cal = make_rig()
+    s = sky_spec(mode="rate", frames_per_tile=3, **_sky_around(rig, cal, half=0.1))
+    rep = scan(rig, cal, s, tmp_path)
+    assert rep.aborted is None
+    recs = manifest(tmp_path)
+    assert all(r["tracking"] is False for r in recs)
+    azs = [r["mount_az_deg"] for r in recs]
+    assert max(azs) - min(azs) < 0.2  # held in Az/Alt while the sky moved on
+    ras = [r["nominal_ra_deg"] for r in recs]
+    assert max(ras) - min(ras) > 0.1  # so the same tile is a different RA on each frame
+    # at the start the held position was that RA/Dec
+    first = recs[0]
+    tile = plan_sky_tiles(s)[0]
+    here = radec_to_altaz(SkyCoord(tile.ra, tile.dec), cal.site, rig.clock.now())
+    assert abs(first["tile_az_deg"] - 100) < 1.0 and abs(first["tile_alt_deg"] - 40) < 1.0
+    assert here.alt.to_value(u.deg) > 0
+
+
+def test_a_sky_scan_resumes_and_will_not_share_a_folder_with_a_horizon_scan(tmp_path):
+    rig, cal = make_rig()
+    s = sky_spec(**_sky_around(rig, cal))
+    scan(rig, cal, s, tmp_path)
+    again = scan(rig, cal, s, tmp_path)
+    assert again.frames == 0 and again.aborted is None
+    other = scan(rig, cal, spec(), tmp_path)
+    assert other.aborted and "different scan" in other.aborted
