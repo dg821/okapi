@@ -31,8 +31,20 @@ Scanning an area and calibration frames (see docs/decisions/0006):
     uv run okapi scan ... --mode sidereal|rate --frames 3 --dither 20 --mount-port ... --gps-port ...
     uv run okapi calframes --darks 20 --dark-exposure 15 --bias 20 --flats 20 --out data/scan
 
+Every pointing can be given in either frame (docs/decisions/0007). Coordinates are degrees, or
+sexagesimal (`5h35m17s`, `05:35:17`, `-5d23m28s`):
+
+    uv run okapi scan --ra-min 5h30m --ra-max 5h50m --dec-min -8 --dec-max -2 --exposure 15 --preview
+    uv run okapi solve frame.cr2 --az 90 --alt 45 --lat 40 --lon -105 --time 2026-11-30T03:27:30
+    # night plan:  {"kind": "fixed", "ra": "5h35m17s", "dec": "-5d23m28s"}
+    #              {"kind": "altaz", "az_deg": 180, "alt_deg": 60}
+
 `scan` writes `lights/` and `manifest.jsonl`; `calframes` adds `darks/ biases/ flats/` beside them for
 a stacking program (Siril, DeepSkyStacker). Stacking itself is not done here.
+
+Focus (there is no autofocus at prime focus; this is a meter for turning the focuser by hand, see
+docs/decisions/0008): `uv run okapi focus --exposure 1 --iso 3200` prints the star size of one short
+frame after another; turn the focuser until it is at its smallest, Ctrl-C to stop.
 
 Camera-only checks: `okapi snap` (take and inspect one frame) and `okapi solve FILE` (plate-solve a RAW
 file) work without the telescope; see docs/pi-setup.md.

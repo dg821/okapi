@@ -53,8 +53,12 @@ internet time or GPS time:
   it prints the decoded size, median, and how many pixels hit the maximum (saturation).
 - `uv run okapi snap --solve --focal-length 50` also plate-solves it blind. Give the focal length of
   whatever lens you used (the default, 1200, is the telescope). It needs a frame with stars.
+- `uv run okapi focus --exposure 1 --iso 3200` takes frame after frame and prints the star size (half-flux
+  radius). At the telescope, turn the focuser slowly until it is smallest, then stop with Ctrl-C. Use a
+  bright star; keep the exposure short so stars do not trail. A Bahtinov mask is the better primary tool.
 - `uv run okapi solve some_photo.cr2 --focal-length 50` solves a RAW image already on disk, so you
-  can test the solver on any star-field RAW. Add `--ra DEG --dec DEG` (with `--radius`) to hint.
+  can test the solver on any star-field RAW. Add `--ra`/`--dec` (degrees or `5h35m17s`) or `--az`/`--alt` with `--lat --lon --time` (with
+  `--radius`) to hint.
 
 ## 7. First run
 ```

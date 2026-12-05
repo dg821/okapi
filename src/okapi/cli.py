@@ -8,7 +8,7 @@ from typing import Any
 import astropy.units as u
 import numpy as np
 import typer
-from astropy.coordinates import SkyCoord
+from astropy.coordinates import Angle, SkyCoord
 from astropy.time import Time
 
 from okapi import __version__, bench
@@ -16,10 +16,12 @@ from okapi import doctor as doc
 from okapi.astrometry.observation import Observation, read_observations
 from okapi.astrometry.timing import TimingError, estimate_time_offset
 from okapi.camera.base import CameraError, ExposureSettings
-from okapi.camera.fake import BrightnessCamera
+from okapi.camera.fake import BrightnessCamera, DefocusCamera
 from okapi.camera.gphoto import GPhotoCamera, run_gphoto2
 from okapi.clock import SimClock, SystemClock
-from okapi.coords import site_from_geodetic
+from okapi.coords import AltAzPosition, altaz_to_radec, site_from_geodetic
+from okapi.direction import DirectionError, parse_alt, parse_az, parse_dec, parse_ra
+from okapi.focus import FocusStep, pixel_scale, watch_focus
 from okapi.hardware import make_hardware_rig
 from okapi.mount.base import MountError
 from okapi.mount.synscan import SynScanMount
@@ -36,9 +38,12 @@ from okapi.session.scan import (
     MODES,
     ScanConfig,
     ScanSpec,
+    SkyScanSpec,
+    SkyTile,
     estimate_duration,
     field_of_view,
     format_scan,
+    plan_sky_tiles,
     plan_tiles,
     run_scan,
 )
@@ -487,6 +492,81 @@ def _make_solver(
     )
 
 
+def _focus_line(step: FocusStep) -> str:
+    r = step.reading
+    if r.hfr_px is None or r.hfr_arcsec is None or r.peak is None:
+        return f"{step.index:3d}  no measurement: {r.note}"
+    trend = {"better": "better", "worse": "WORSE", "same": "same", "": ""}[step.trend]
+    best = "  <- best so far" if step.is_best else ""
+    return (
+        f"{step.index:3d}  stars {r.n_stars:3d}  size {r.hfr_px:5.2f} px "
+        f'({r.hfr_arcsec:4.1f}")  peak {r.peak:6.0f}  {trend:6s}{best}'
+    )
+
+
+@app.command()
+def focus(
+    exposure: float = typer.Option(1.0, help="Exposure per frame, seconds (short: stars trail)"),
+    iso: int = typer.Option(3200, help="ISO"),
+    frames: int = typer.Option(
+        0, help="Frames to take; 0 keeps going until Ctrl-C (a dry run takes 11)"
+    ),
+    focal_length: float = typer.Option(1200.0, help="Focal length in mm, for the size in arcsec"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Watch a simulated camera being focused through the best point."
+    ),
+) -> None:
+    """Help turn the focuser: take short frames over and over and print how tight the stars are.
+
+    There is no autofocus at prime focus, so this is a meter, not a motor. Point at a bright
+    star field, run it, and turn the focuser slowly: the size should fall, pass a minimum and
+    rise again. Go back to the minimum. Stop with Ctrl-C."""
+    settings = ExposureSettings(exposure * u.s, iso)
+    scale = pixel_scale(focal_length * u.mm)
+    if dry_run:
+        clock = SimClock(Time("2026-06-21T04:30:00", scale="utc"))
+
+        def width(i: int) -> float:  # through focus at frame 6, then out the far side
+            return float(np.sqrt(1.3**2 + (0.7 * (i - 5)) ** 2))
+
+        camera: Any = DefocusCamera(clock, width)
+        decode = decode_npy
+        frames = frames or 11
+    else:
+        from okapi.solve.astap import rawpy_decoder
+
+        camera, decode = _make_camera(), rawpy_decoder(2)
+    typer.echo(
+        f"size is the half-flux radius of the stars; smaller is sharper "
+        f"({scale.to_value(u.arcsec):.2f} arcsec per pixel). Ctrl-C to stop."
+    )
+    best: FocusStep | None = None
+    last: FocusStep | None = None
+    try:
+        for step in watch_focus(camera, decode, settings, scale=scale, frames=frames or None):
+            typer.echo(_focus_line(step))
+            if step.reading.note and step.reading.hfr_px is not None:
+                typer.echo(f"     note: {step.reading.note}")
+            last = step
+            if step.is_best:
+                best = step
+    except KeyboardInterrupt:
+        typer.echo("")
+    except CameraError as e:
+        typer.echo(f"camera error: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    except SolveError as e:  # the frame decoder reports its failures this way
+        typer.echo(f"could not read the frame: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    if best is None or best.reading.hfr_px is None or last is None:
+        typer.echo("no frame had enough usable stars to measure.")
+        return
+    typer.echo(
+        f"smallest size {best.reading.hfr_px:.2f} px, at frame {best.index} of {last.index}. "
+        "Turn back to where it was smallest; if the latest is well above it, you went past."
+    )
+
+
 @app.command()
 def snap(
     exposure: float = typer.Option(2.0, help="Exposure, seconds"),
@@ -541,32 +621,101 @@ def _run_solve(
     typer.echo(f"pixel scale: {rep.pixel_scale.to_value(u.arcsec):.2f} arcsec/px (binned 2x2)")
 
 
+def _hint_from_options(
+    file: Path,
+    ra: str | None,
+    dec: str | None,
+    az: str | None,
+    alt: str | None,
+    lat: float | None,
+    lon: float | None,
+    height: float,
+    time: str | None,
+) -> SkyCoord | None:
+    """The solve hint, given as RA/Dec or as Az/Alt. Az/Alt is turned into RA/Dec for the site
+    and the time the frame was taken, which is why it needs --lat and --lon."""
+    if (ra is None) != (dec is None):
+        typer.echo("give both --ra and --dec, or neither", err=True)
+        raise typer.Exit(code=2)
+    if (az is None) != (alt is None):
+        typer.echo("give both --az and --alt, or neither", err=True)
+        raise typer.Exit(code=2)
+    if ra is not None and az is not None:
+        typer.echo("give the hint as --ra/--dec or as --az/--alt, not both", err=True)
+        raise typer.Exit(code=2)
+    try:
+        if ra is not None and dec is not None:
+            return SkyCoord(parse_ra(ra), parse_dec(dec), frame="icrs")
+        if az is None or alt is None:
+            return None
+        if lat is None or lon is None:
+            typer.echo("an --az/--alt hint needs the site: give --lat and --lon", err=True)
+            raise typer.Exit(code=2)
+        pos = AltAzPosition(parse_az(az), parse_alt(alt))
+        when = (
+            Time(time, scale="utc")
+            if time
+            else Time(file.stat().st_mtime, format="unix", scale="utc")
+        )
+        sky = altaz_to_radec(pos, site_from_geodetic(lat, lon, height), when)
+    except (DirectionError, ValueError, OSError) as e:
+        typer.echo(f"cannot use the hint: {e}", err=True)
+        raise typer.Exit(code=2) from e
+    typer.echo(
+        f"hint: az {pos.az.to_value(u.deg):.2f} alt {pos.alt.to_value(u.deg):.2f} at "
+        f"{when.utc.isot} -> RA {sky.ra.deg:.3f} Dec {sky.dec.deg:.3f} deg"  # type: ignore[attr-defined]
+        + ("" if time else " (time from the file's modification date; give --time if it is off)")
+    )
+    return sky
+
+
 @app.command("solve")
 def solve_command(
     file: Path = typer.Argument(..., help="A RAW image (.cr2) to plate-solve"),
     focal_length: float = typer.Option(1200.0, help="Focal length in mm"),
-    ra: float | None = typer.Option(None, help="Hint: right ascension, degrees"),
-    dec: float | None = typer.Option(None, help="Hint: declination, degrees"),
+    ra: str | None = typer.Option(
+        None, help="Hint: right ascension, degrees or hours (83.8, 5h35m17s, 05:35:17)"
+    ),
+    dec: str | None = typer.Option(None, help="Hint: declination (-5.4, -5d23m28s)"),
+    az: str | None = typer.Option(
+        None, help="Hint as Az/Alt instead: azimuth, north through east (needs --lat, --lon)"
+    ),
+    alt: str | None = typer.Option(None, help="Hint as Az/Alt instead: altitude, degrees"),
+    lat: float | None = typer.Option(None, help="Site latitude for an Az/Alt hint, deg"),
+    lon: float | None = typer.Option(None, help="Site longitude (east +) for an Az/Alt hint"),
+    height: float = typer.Option(0.0, help="Site height, metres"),
+    time: str | None = typer.Option(
+        None,
+        help="UTC time the frame was taken, for an Az/Alt hint (2026-11-30T03:27:30); "
+        "default: the file's modification time",
+    ),
     radius: float = typer.Option(10.0, help="Search radius around the hint, degrees"),
     exposure: float = typer.Option(2.0, help="Exposure recorded for the FITS header"),
     astap_path: str = typer.Option("astap_cli", help="ASTAP command-line executable"),
 ) -> None:
-    """Plate-solve an existing RAW image (blind unless --ra and --dec give a hint)."""
-    if (ra is None) != (dec is None):
-        typer.echo("give both --ra and --dec, or neither", err=True)
-        raise typer.Exit(code=2)
-    hint = SkyCoord(ra * u.deg, dec * u.deg) if ra is not None and dec is not None else None
+    """Plate-solve an existing RAW image (blind unless a hint is given as RA/Dec or Az/Alt)."""
+    hint = _hint_from_options(file, ra, dec, az, alt, lat, lon, height, time)
     _run_solve(file, ExposureSettings(exposure * u.s, 1600), astap_path, focal_length, hint, radius)
 
 
 @app.command()
 def scan(
-    az_min: float = typer.Option(..., help="Start of the azimuth range, deg (north through east)"),
-    az_max: float = typer.Option(
-        ..., help="End of the azimuth range; below --az-min crosses north"
+    az_min: float | None = typer.Option(
+        None, help="Az/Alt range: start azimuth, deg (north through east)"
     ),
-    alt_min: float = typer.Option(..., help="Lowest altitude to cover, deg"),
-    alt_max: float = typer.Option(..., help="Highest altitude to cover, deg"),
+    az_max: float | None = typer.Option(
+        None, help="Az/Alt range: end azimuth; below --az-min crosses north"
+    ),
+    alt_min: float | None = typer.Option(None, help="Az/Alt range: lowest altitude, deg"),
+    alt_max: float | None = typer.Option(None, help="Az/Alt range: highest altitude, deg"),
+    ra_min: str | None = typer.Option(
+        None, help="RA/Dec range: start right ascension (degrees, or 5h35m, 05:35)"
+    ),
+    ra_max: str | None = typer.Option(
+        None, help="RA/Dec range: end right ascension; below --ra-min crosses 0 h"
+    ),
+    dec_min: str | None = typer.Option(None, help="RA/Dec range: lowest declination (-10, -10d)"),
+    dec_max: str | None = typer.Option(None, help="RA/Dec range: highest declination"),
     exposure: float = typer.Option(..., help="Frame time at each tile, seconds (30 or less)"),
     mode: str = typer.Option(
         "sidereal",
@@ -596,28 +745,61 @@ def scan(
     fallback_lon: float | None = typer.Option(None, help="Site longitude (east +)"),
     fallback_height: float = typer.Option(0.0, help="Site height, metres"),
 ) -> None:
-    """Scan an Az/Alt range: tile it with camera-sized fields and take frames at each tile."""
+    """Scan a region: tile it with camera-sized fields and take frames at each tile.
+
+    Give the region as an Az/Alt range (--az-min --az-max --alt-min --alt-max) or as an RA/Dec
+    range (--ra-min --ra-max --dec-min --dec-max), all four of one kind."""
     if mode not in MODES:
         typer.echo(f"--mode must be one of: {', '.join(MODES)}", err=True)
         raise typer.Exit(code=2)
-    try:
-        spec = ScanSpec(
-            az_min * u.deg,
-            az_max * u.deg,
-            alt_min * u.deg,
-            alt_max * u.deg,
-            fov=field_of_view(focal_length * u.mm),
-            exposure=exposure * u.s,
-            iso=iso,
-            frames_per_tile=frames,
-            overlap=overlap,
-            mode=mode,
-            dither=dither * u.arcsec,
+    horizon = (az_min, az_max, alt_min, alt_max)
+    sky = (ra_min, ra_max, dec_min, dec_max)
+    if any(v is not None for v in horizon) and any(v is not None for v in sky):
+        typer.echo("give the region as an Az/Alt range or an RA/Dec range, not both", err=True)
+        raise typer.Exit(code=2)
+    if all(v is None for v in horizon + sky):
+        typer.echo(
+            "give the region: --az-min --az-max --alt-min --alt-max, "
+            "or --ra-min --ra-max --dec-min --dec-max",
+            err=True,
         )
-    except ValueError as e:
+        raise typer.Exit(code=2)
+    if any(v is None for v in horizon) and any(v is not None for v in horizon):
+        typer.echo("an Az/Alt range needs all of --az-min --az-max --alt-min --alt-max", err=True)
+        raise typer.Exit(code=2)
+    if any(v is None for v in sky) and any(v is not None for v in sky):
+        typer.echo("an RA/Dec range needs all of --ra-min --ra-max --dec-min --dec-max", err=True)
+        raise typer.Exit(code=2)
+    common: dict[str, Any] = {
+        "fov": field_of_view(focal_length * u.mm),
+        "exposure": exposure * u.s,
+        "iso": iso,
+        "frames_per_tile": frames,
+        "overlap": overlap,
+        "mode": mode,
+        "dither": dither * u.arcsec,
+    }
+    spec: ScanSpec | SkyScanSpec
+    try:
+        if (
+            az_min is not None
+            and az_max is not None
+            and alt_min is not None
+            and alt_max is not None
+        ):
+            spec = ScanSpec(
+                az_min * u.deg, az_max * u.deg, alt_min * u.deg, alt_max * u.deg, **common
+            )
+        else:
+            assert ra_min is not None and ra_max is not None
+            assert dec_min is not None and dec_max is not None
+            spec = SkyScanSpec(
+                parse_ra(ra_min), parse_ra(ra_max), parse_dec(dec_min), parse_dec(dec_max), **common
+            )
+    except ValueError as e:  # DirectionError is a ValueError
         typer.echo(f"scan error: {e}", err=True)
         raise typer.Exit(code=2) from e
-    tiles = plan_tiles(spec)
+    tiles = plan_tiles(spec) if isinstance(spec, ScanSpec) else plan_sky_tiles(spec)
     rows = max(t.row for t in tiles) + 1
     seconds = estimate_duration(spec, len(tiles))
     fov_w, fov_h = spec.fov
@@ -628,10 +810,12 @@ def scan(
     )
     if preview:
         for t in tiles:
-            typer.echo(
-                f"tile {t.index:3d}  row {t.row} col {t.col}  "
-                f"az {t.az.to_value(u.deg):7.2f}  alt {t.alt.to_value(u.deg):6.2f}"
-            )
+            if isinstance(t, SkyTile):
+                hms = Angle(t.ra).to_string(unit=u.hourangle, sep=":", precision=0, pad=True)
+                where = f"ra {t.ra.to_value(u.deg):7.2f} ({hms})  dec {t.dec.to_value(u.deg):6.2f}"
+            else:
+                where = f"az {t.az.to_value(u.deg):7.2f}  alt {t.alt.to_value(u.deg):6.2f}"
+            typer.echo(f"tile {t.index:3d}  row {t.row} col {t.col}  {where}")
         return
     fallback = _fallback_site(fallback_lat, fallback_lon, fallback_height)
     setup, cal = _open_calibrated(

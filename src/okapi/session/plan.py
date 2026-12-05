@@ -9,8 +9,16 @@
     {"name": "Vega", "kind": "star", "star": "Vega", "count": 1, "exposure_s": 10},
     {"name": "ISS", "kind": "tle", "line1": "1 ...", "line2": "2 ...",
      "count": 3, "interval_s": 120, "exposure_s": 10},
-    {"name": "M31", "kind": "fixed", "ra_deg": 10.68, "dec_deg": 41.27, "exposure_s": 20}
+    {"name": "M31", "kind": "fixed", "ra_deg": 10.68, "dec_deg": 41.27, "exposure_s": 20},
+    {"name": "M42", "kind": "fixed", "ra": "5h35m17s", "dec": "-5d23m28s"},
+    {"name": "overhead-ish", "kind": "altaz", "az_deg": 180, "alt_deg": 60, "exposure_s": 10}
   ]
+
+A "fixed" target is a sky position (ICRS): ``ra_deg``/``dec_deg`` in degrees, or ``ra``/``dec``
+as text in any form ``okapi.direction`` reads (``"5h35m17s"``, ``"05:35:17"``, ``"83.8"``).
+An "altaz" target is a direction in the horizon frame (``az_deg`` north through east,
+``alt_deg``): the mount is aimed at that azimuth and altitude, which is a different spot of sky
+each time. Either way the mount then tracks the sky for the exposure.
 }
 """
 
@@ -24,7 +32,10 @@ import astropy.units as u
 from astropy.coordinates import SkyCoord
 
 from okapi.catalog import get_star
+from okapi.coords import AltAzPosition
+from okapi.direction import DirectionError, parse_dec, parse_ra
 from okapi.targets import (
+    AltAzTarget,
     FixedTarget,
     GeoSlotTarget,
     Target,
@@ -71,6 +82,25 @@ def _number(
     return float(v)
 
 
+def _sky_position(entry: Mapping[str, Any], where: str) -> tuple[u.Quantity, u.Quantity]:
+    """RA and Dec of a fixed target, from ``ra_deg``/``dec_deg`` or text ``ra``/``dec``."""
+    numeric = "ra_deg" in entry or "dec_deg" in entry
+    text = "ra" in entry or "dec" in entry
+    if numeric and text:
+        raise PlanError(f"{where}: give ra_deg/dec_deg or ra/dec, not both")
+    try:
+        if text:
+            if "ra" not in entry or "dec" not in entry:
+                raise PlanError(f"{where}: give both 'ra' and 'dec'")
+            return parse_ra(entry["ra"]), parse_dec(entry["dec"])
+        ra, dec = _number(entry, "ra_deg", where), _number(entry, "dec_deg", where)
+    except DirectionError as e:
+        raise PlanError(f"{where}: {e}") from e
+    if not (0 <= ra < 360 and -90 <= dec <= 90):
+        raise PlanError(f"{where}: ra_deg/dec_deg out of range")
+    return ra * u.deg, dec * u.deg
+
+
 def _target(entry: Mapping[str, Any], where: str) -> Target:
     kind = entry.get("kind")
     name = str(entry.get("name", ""))
@@ -81,10 +111,13 @@ def _target(entry: Mapping[str, Any], where: str) -> Target:
                 raise PlanError(f"{where}: longitude_deg {lon} out of range")
             return GeoSlotTarget(name, lon * u.deg)
         if kind == "fixed":
-            ra, dec = _number(entry, "ra_deg", where), _number(entry, "dec_deg", where)
-            if not (0 <= ra < 360 and -90 <= dec <= 90):
-                raise PlanError(f"{where}: ra_deg/dec_deg out of range")
-            return FixedTarget(name, SkyCoord(ra * u.deg, dec * u.deg, frame="icrs"))
+            ra, dec = _sky_position(entry, where)
+            return FixedTarget(name, SkyCoord(ra, dec, frame="icrs"))
+        if kind == "altaz":
+            az, alt = _number(entry, "az_deg", where), _number(entry, "alt_deg", where)
+            if not (0 <= az < 360 and 0 <= alt <= 90):
+                raise PlanError(f"{where}: az_deg/alt_deg out of range (az 0-360, alt 0-90)")
+            return AltAzTarget(name, AltAzPosition(az * u.deg, alt * u.deg))
         if kind == "star":
             star = get_star(str(entry.get("star", name)))
             return FixedTarget(name, star.coord())
@@ -94,7 +127,7 @@ def _target(entry: Mapping[str, Any], where: str) -> Target:
             return TleTarget(name, str(entry["line1"]), str(entry["line2"]))
     except (TargetError, KeyError) as e:
         raise PlanError(f"{where}: {e}") from e
-    raise PlanError(f"{where}: unknown kind {kind!r} (use geo, fixed, star or tle)")
+    raise PlanError(f"{where}: unknown kind {kind!r} (use geo, fixed, altaz, star or tle)")
 
 
 def parse_plan(data: Mapping[str, Any], *, base_dir: Path | None = None) -> NightPlan:

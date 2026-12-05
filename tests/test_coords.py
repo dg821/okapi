@@ -52,3 +52,14 @@ def test_separation_is_zero_for_same_point_and_wraps():
 def test_site_rejects_bad_latitude(lat):
     with pytest.raises(ValueError):
         site_from_geodetic(lat, 0.0)
+
+
+def test_altaz_to_radec_gives_a_plain_icrs_coordinate_that_compares_with_any_other():
+    c = altaz_to_radec(
+        AltAzPosition(100 * u.deg, 40 * u.deg),
+        site_from_geodetic(40.0, -105.0),
+        Time("2026-11-30T03:00:00"),
+    )
+    plain = SkyCoord(10 * u.deg, 20 * u.deg, frame="icrs")
+    assert c.is_equivalent_frame(plain)
+    c.spherical_offsets_to(plain)  # raised "non-matching frames" before

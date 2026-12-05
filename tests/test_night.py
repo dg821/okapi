@@ -378,3 +378,52 @@ def test_the_report_text_summarises_frames_orbits_and_warnings(tmp_path):
     assert "frames: 3  (solved 3), observations: 3" in text
     assert "GEO-100W: 3 obs, a=" in text
     assert "ABORTED" not in text
+
+
+# -- pointing given in either frame ------------------------------------------------------------
+def test_a_night_can_aim_at_an_azimuth_and_altitude(tmp_path):
+    from astropy.coordinates import SkyCoord
+
+    from okapi.coords import radec_to_altaz
+
+    plan = parse_plan(
+        {
+            "targets": [
+                {
+                    "name": "spot",
+                    "kind": "altaz",
+                    "az_deg": 100,
+                    "alt_deg": 40,
+                    "count": 2,
+                    "interval_s": 120,
+                    "exposure_s": 20,
+                }
+            ]
+        }
+    )
+    rig, _ = make_rig()
+    rep = go(rig, cal_for(rig), plan, tmp_path)
+    assert rep.aborted is None and len(rep.frames) == 2 and all(f.solved for f in rep.frames)
+    # the mount really went to that horizon position (the sim reports where it was truly aimed)
+    recs = [
+        json.loads(p.read_text())
+        for p in sorted((tmp_path / "raw").rglob("*.json"))
+        if "mount_az_deg" in p.read_text()
+    ]
+    assert recs, "no frame metadata was written"
+    first = recs[0]
+    sky = SkyCoord(first["mount_ra_deg"] * u.deg, first["mount_dec_deg"] * u.deg)
+    aa = radec_to_altaz(sky, rig.site, rig.clock.now())
+    assert abs(aa.alt.to_value(u.deg) - 40) < 2
+
+
+def test_a_night_can_aim_at_a_fixed_target_written_in_hours(tmp_path):
+    from okapi.coords import AltAzPosition, altaz_to_radec
+
+    rig, _ = make_rig()
+    where = altaz_to_radec(AltAzPosition(100 * u.deg, 40 * u.deg), rig.site, rig.clock.now())
+    hms = where.ra.to_string(unit=u.hourangle, sep="hms", precision=1)
+    dms = where.dec.to_string(unit=u.deg, sep="dms", precision=0)
+    plan = parse_plan({"targets": [{"name": "t", "kind": "fixed", "ra": hms, "dec": dms}]})
+    rep = go(rig, cal_for(rig), plan, tmp_path)
+    assert rep.aborted is None and len(rep.frames) == 1 and rep.frames[0].solved

@@ -10,6 +10,7 @@ from astropy.coordinates import GCRS, TEME, CartesianRepresentation, EarthLocati
 from astropy.time import Time
 from sgp4.api import Satrec
 
+from okapi.coords import AltAzPosition, altaz_to_radec
 from okapi.orbits.geometry import observer_position, radec_of, topocentric
 from okapi.orbits.simulate import geo_state
 
@@ -44,6 +45,21 @@ class FixedTarget:
 
     def predict(self, site: EarthLocation, t: Time) -> SkyCoord:
         return self.coord
+
+
+@dataclass(frozen=True)
+class AltAzTarget:
+    """A fixed direction in the horizon frame: the same azimuth and altitude from this site at
+    every time, so its sky position moves (one RA/Dec per moment, resolved from the site and
+    the clock). A geostationary satellite sits at such a point; so does any spot you want the
+    mount aimed at regardless of what the sky is doing."""
+
+    name: str
+    position: AltAzPosition
+    is_satellite: bool = False
+
+    def predict(self, site: EarthLocation, t: Time) -> SkyCoord:
+        return altaz_to_radec(self.position, site, t)
 
 
 @dataclass(frozen=True)

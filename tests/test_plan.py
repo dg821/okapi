@@ -131,3 +131,60 @@ def test_load_plan_reports_missing_and_malformed_files(tmp_path):
     arr.write_text("[1, 2]")
     with pytest.raises(PlanError, match="JSON object"):
         load_plan(arr)
+
+
+# -- coordinates in either frame -------------------------------------------------------------
+def test_a_fixed_target_can_be_written_as_text_in_hours_and_degrees():
+    plan = parse_plan(
+        {"targets": [{"name": "M42", "kind": "fixed", "ra": "5h35m17s", "dec": "-5d23m28s"}]}
+    )
+    c = plan.items[0].target.coord
+    assert c.ra.deg == pytest.approx(83.8208, abs=1e-3)
+    assert c.dec.deg == pytest.approx(-5.3911, abs=1e-3)
+
+
+def test_a_fixed_target_cannot_mix_the_two_spellings_or_leave_one_out():
+    both = {"name": "x", "kind": "fixed", "ra": "5h", "dec": "1", "ra_deg": 1, "dec_deg": 1}
+    with pytest.raises(PlanError, match="not both"):
+        parse_plan({"targets": [both]})
+    with pytest.raises(PlanError, match="both 'ra' and 'dec'"):
+        parse_plan({"targets": [{"name": "x", "kind": "fixed", "ra": "5h"}]})
+    with pytest.raises(PlanError, match="right ascension"):
+        parse_plan({"targets": [{"name": "x", "kind": "fixed", "ra": "junk", "dec": 1}]})
+
+
+def test_an_altaz_target_is_a_fixed_direction_from_the_site():
+    from astropy.time import Time
+
+    from okapi.coords import radec_to_altaz, site_from_geodetic
+    from okapi.targets import AltAzTarget
+
+    plan = parse_plan(
+        {"targets": [{"name": "south", "kind": "altaz", "az_deg": 180, "alt_deg": 60}]}
+    )
+    target = plan.items[0].target
+    assert isinstance(target, AltAzTarget) and not target.is_satellite
+    site = site_from_geodetic(40.0, -105.0, 1600.0)
+    seen = []
+    for hours in (0, 3, 6):
+        t = Time("2026-11-30T03:00:00") + hours * u.hour
+        sky = target.predict(site, t)
+        seen.append(sky.ra.deg)
+        back = radec_to_altaz(sky, site, t)  # the same horizon position at every time
+        assert back.az.to_value(u.deg) == pytest.approx(180.0, abs=1e-6)
+        assert back.alt.to_value(u.deg) == pytest.approx(60.0, abs=1e-6)
+    assert len(set(round(r, 3) for r in seen)) == 3  # while its RA/Dec moves
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"az_deg": 400, "alt_deg": 30},
+        {"az_deg": 10, "alt_deg": 95},
+        {"az_deg": 10, "alt_deg": -1},
+        {"az_deg": 10},
+    ],
+)
+def test_bad_altaz_targets_are_rejected(entry):
+    with pytest.raises(PlanError):
+        parse_plan({"targets": [{"name": "a", "kind": "altaz", **entry}]})

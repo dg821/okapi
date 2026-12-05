@@ -1,9 +1,18 @@
-"""Scan mode: cover an Az/Alt range with camera-sized tiles, taking frames at each.
+"""Scan mode: cover a region of sky with camera-sized tiles, taking frames at each.
 
-``plan_tiles`` lays a grid of tile centres over the range. The camera is fixed to the alt-az
+The region is given either as an Az/Alt range (``ScanSpec``) or as an RA/Dec range
+(``SkyScanSpec``). Both run through the same ``run_scan``, in either mode below.
+
+``plan_tiles`` lays a grid of tile centres over an Az/Alt range. The camera is fixed to the alt-az
 mount, so its frame edges follow the altitude and azimuth directions and rectangular tiles fit
 without gaps. Azimuth steps grow by 1/cos(altitude) to keep the same sky overlap at every
 altitude.
+
+``plan_sky_tiles`` does the same for an RA/Dec range. The camera cannot rotate, so its frame turns
+against RA/Dec as the sky turns, and a rectangle aligned to RA/Dec would leave corners uncovered.
+It therefore tiles with the largest circle that fits inside the frame (radius half the short
+side), which the frame covers at any rotation, on a hexagonal grid. That needs about three times
+the tiles an Az/Alt range of the same area needs; the price of a region that stays covered.
 
 Two ways of following the sky while a tile is exposed (``mode``):
 
@@ -59,7 +68,35 @@ def field_of_view(
     )
 
 
+SKY_DEC_LIMIT = 89 * u.deg
 MAX_EXPOSURE = 30 * u.s  # beyond this the T3i needs bulb mode (assumption A3, unverified)
+
+
+def _check_shared(spec: "ScanSpec | SkyScanSpec") -> None:
+    """The checks both kinds of scan share: what is taken at each tile and how."""
+    if spec.mode not in MODES:
+        raise ValueError(f"mode must be one of {MODES}, not {spec.mode!r}")
+    if not 0 <= spec.overlap < 0.9:
+        raise ValueError("overlap must be in [0, 0.9)")
+    if spec.frames_per_tile < 1:
+        raise ValueError("frames_per_tile must be at least 1")
+    if spec.iso <= 0:
+        raise ValueError("iso must be positive")
+    if not 0 < spec.exposure.to_value(u.s) <= MAX_EXPOSURE.to_value(u.s):
+        raise ValueError(f"exposure must be in (0, {MAX_EXPOSURE.to_value(u.s):g}] s")
+
+
+def _check_fov_and_dither(spec: "ScanSpec | SkyScanSpec") -> None:
+    if min(spec.fov[0].to_value(u.deg), spec.fov[1].to_value(u.deg)) <= 0:
+        raise ValueError("fov must be positive")
+    if spec.dither < 0 * u.arcsec:
+        raise ValueError("dither cannot be negative")
+    room = spec.overlap * min(spec.fov[0], spec.fov[1]) / 2
+    if spec.dither > room:
+        raise ValueError(
+            f"dither {spec.dither.to_value(u.arcsec):g} arcsec is more than half the overlap "
+            f"({room.to_value(u.arcsec):.0f} arcsec); it would open gaps between tiles"
+        )
 
 
 @dataclass(frozen=True)
@@ -82,16 +119,7 @@ class ScanSpec:
     min_altitude: u.Quantity = 10 * u.deg  # sidereal tiles lower than this are skipped
 
     def __post_init__(self) -> None:
-        if self.mode not in MODES:
-            raise ValueError(f"mode must be one of {MODES}, not {self.mode!r}")
-        if not 0 <= self.overlap < 0.9:
-            raise ValueError("overlap must be in [0, 0.9)")
-        if self.frames_per_tile < 1:
-            raise ValueError("frames_per_tile must be at least 1")
-        if self.iso <= 0:
-            raise ValueError("iso must be positive")
-        if not 0 < self.exposure.to_value(u.s) <= MAX_EXPOSURE.to_value(u.s):
-            raise ValueError(f"exposure must be in (0, {MAX_EXPOSURE.to_value(u.s):g}] s")
+        _check_shared(self)
         if not self.alt_min < self.alt_max:
             raise ValueError("alt_min must be below alt_max")
         floor = max(MIN_ALTITUDE, self.min_altitude)
@@ -102,16 +130,7 @@ class ScanSpec:
             )
         if self.span_az <= 0 * u.deg:
             raise ValueError("az_min and az_max must differ")
-        if min(self.fov[0].to_value(u.deg), self.fov[1].to_value(u.deg)) <= 0:
-            raise ValueError("fov must be positive")
-        if self.dither < 0 * u.arcsec:
-            raise ValueError("dither cannot be negative")
-        room = self.overlap * min(self.fov[0], self.fov[1]) / 2
-        if self.dither > room:
-            raise ValueError(
-                f"dither {self.dither.to_value(u.arcsec):g} arcsec is more than half the overlap "
-                f"({room.to_value(u.arcsec):.0f} arcsec); it would open gaps between tiles"
-            )
+        _check_fov_and_dither(self)
 
     @property
     def span_az(self) -> u.Quantity:
@@ -183,7 +202,111 @@ def plan_tiles(spec: ScanSpec) -> list[Tile]:
     return tiles
 
 
-def estimate_duration(spec: ScanSpec, n_tiles: int, *, per_frame_overhead_s: float = 6.0) -> float:
+@dataclass(frozen=True)
+class SkyScanSpec:
+    """A scan of an RA/Dec range (ICRS). ``ra_max`` below ``ra_min`` means the range crosses 0 h
+    (350 to 10 is 20 degrees). The other fields mean what they do in ``ScanSpec``."""
+
+    ra_min: u.Quantity
+    ra_max: u.Quantity
+    dec_min: u.Quantity
+    dec_max: u.Quantity
+    fov: tuple[u.Quantity, u.Quantity]
+    exposure: u.Quantity
+    iso: int = 1600
+    frames_per_tile: int = 1
+    overlap: float = 0.15
+    mode: str = "sidereal"
+    dither: u.Quantity = 0 * u.arcsec
+    min_altitude: u.Quantity = 10 * u.deg
+
+    def __post_init__(self) -> None:
+        _check_shared(self)
+        if not self.dec_min < self.dec_max:
+            raise ValueError("dec_min must be below dec_max")
+        if self.dec_min < -SKY_DEC_LIMIT or self.dec_max > SKY_DEC_LIMIT:
+            raise ValueError(
+                f"declination range must lie within +-{SKY_DEC_LIMIT.to_value(u.deg):g} deg "
+                "(tiles are laid out in RA, which is degenerate at the poles)"
+            )
+        if self.span_ra <= 0 * u.deg:
+            raise ValueError("ra_min and ra_max must differ")
+        _check_fov_and_dither(self)
+
+    @property
+    def span_ra(self) -> u.Quantity:
+        return ((self.ra_max - self.ra_min) % (360 * u.deg)).to(u.deg)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "ra_min_deg": self.ra_min.to_value(u.deg),
+            "ra_max_deg": self.ra_max.to_value(u.deg),
+            "dec_min_deg": self.dec_min.to_value(u.deg),
+            "dec_max_deg": self.dec_max.to_value(u.deg),
+            "fov_deg": [self.fov[0].to_value(u.deg), self.fov[1].to_value(u.deg)],
+            "exposure_s": self.exposure.to_value(u.s),
+            "iso": self.iso,
+            "frames_per_tile": self.frames_per_tile,
+            "overlap": self.overlap,
+            "mode": self.mode,
+            "dither_arcsec": self.dither.to_value(u.arcsec),
+            "min_altitude_deg": self.min_altitude.to_value(u.deg),
+        }
+
+
+@dataclass(frozen=True)
+class SkyTile:
+    index: int  # position in scan order
+    row: int  # 0 is the lowest declination
+    col: int  # position along the row, in the order the row is swept
+    ra: u.Quantity
+    dec: u.Quantity
+
+
+def plan_sky_tiles(spec: SkyScanSpec) -> list[SkyTile]:
+    """Tile centres for an RA/Dec range, rows from low to high declination, swept in alternating
+    directions. Hexagonal grid of circles of radius ``rho`` (the frame's inscribed circle, less
+    the overlap), which the frame covers whatever its rotation against RA/Dec."""
+    rho = min(spec.fov[0].to_value(u.deg), spec.fov[1].to_value(u.deg)) / 2 * (1 - spec.overlap)
+    dec_lo, dec_hi = spec.dec_min.to_value(u.deg), spec.dec_max.to_value(u.deg)
+    ra0, span = spec.ra_min.to_value(u.deg), spec.span_ra.to_value(u.deg)
+    in_row = math.sqrt(3) * rho  # centre spacing along a row
+    between_rows = 1.5 * rho
+
+    extent = dec_hi - dec_lo
+    if extent <= rho:
+        decs = [(dec_lo + dec_hi) / 2]
+    else:
+        n_rows = math.ceil((extent - rho) / between_rows - 1e-9) + 1
+        decs = list(np.linspace(dec_lo + rho / 2, dec_hi - rho / 2, n_rows))
+
+    tiles: list[SkyTile] = []
+    for row, dec in enumerate(decs):
+        # RA degrees shrink toward the poles. Spacing is sized where the row is widest on the
+        # sky (its edge nearest the equator), the same rule the Az/Alt tiling uses.
+        cos_dec = math.cos(math.radians(max(abs(dec) - rho, 0.0)))
+        arc = span * cos_dec  # the range's length along this row, in sky degrees
+        if arc <= rho:
+            xs = [arc / 2]
+        else:
+            x = rho / 2 - (in_row / 2 if row % 2 else 0.0)  # odd rows shift half a step
+            xs = [x]
+            while x < arc - rho / 2 - 1e-9:
+                x += in_row
+                xs.append(x)
+        order = list(enumerate(xs))
+        if row % 2 == 1:
+            order.reverse()
+        for col, x in order:
+            tiles.append(
+                SkyTile(len(tiles), row, col, ((ra0 + x / cos_dec) % 360) * u.deg, dec * u.deg)
+            )
+    return tiles
+
+
+def estimate_duration(
+    spec: ScanSpec | SkyScanSpec, n_tiles: int, *, per_frame_overhead_s: float = 6.0
+) -> float:
     """Rough seconds for the scan: exposure plus about 6 s to read out and download each frame,
     and about 15 s per tile to slew and settle. Both overheads are guesses, not measurements."""
     per_tile = 15.0 + spec.frames_per_tile * (spec.exposure.to_value(u.s) + per_frame_overhead_s)
@@ -236,7 +359,7 @@ def wcs_summary(wcs: WCS) -> dict[str, Any]:
 
 
 def run_scan(
-    spec: ScanSpec,
+    spec: ScanSpec | SkyScanSpec,
     *,
     mount: MountProtocol,
     camera: CameraProtocol,
@@ -248,7 +371,9 @@ def run_scan(
     on_progress: Callable[[str], None] | None = None,
 ) -> ScanReport:
     out_dir.mkdir(parents=True, exist_ok=True)
-    tiles = plan_tiles(spec)
+    tiles: list[Tile] | list[SkyTile] = (
+        plan_tiles(spec) if isinstance(spec, ScanSpec) else plan_sky_tiles(spec)
+    )
     report = ScanReport(out_dir, n_tiles=len(tiles))
     say = on_progress or (lambda message: None)
     state_path, manifest_path = out_dir / "scan_state.json", out_dir / "manifest.jsonl"
@@ -275,10 +400,32 @@ def run_scan(
         "lon_deg": float(site.lon.to_value(u.deg)),
         "height_m": float(site.height.to_value(u.m)),
     }
-    state["tiles"] = [
-        {"index": t.index, "row": t.row, "col": t.col, "az_deg": t.az.value, "alt_deg": t.alt.value}
-        for t in tiles
-    ]
+
+    def aim_of(tile: Tile | SkyTile) -> tuple[SkyCoord, AltAzPosition]:
+        """The tile centre as a sky position and as a horizon position, both as of ``t_ref``.
+        Whichever way the scan was defined is what is exact; the other is converted."""
+        if isinstance(tile, SkyTile):
+            sky = SkyCoord(tile.ra, tile.dec, frame="icrs")
+            return sky, radec_to_altaz(sky, site, t_ref)
+        pos = AltAzPosition(tile.az, tile.alt)
+        return altaz_to_radec(pos, site, t_ref), pos
+
+    def tile_record(tile: Tile | SkyTile) -> dict[str, Any]:
+        _, pos = aim_of(tile)
+        rec: dict[str, Any] = {
+            "index": tile.index,
+            "row": tile.row,
+            "col": tile.col,
+            "az_deg": float(pos.az.to_value(u.deg)),
+            "alt_deg": float(pos.alt.to_value(u.deg)),
+        }
+        if isinstance(tile, SkyTile):
+            rec.update(
+                ra_deg=float(tile.ra.to_value(u.deg)), dec_deg=float(tile.dec.to_value(u.deg))
+            )
+        return rec
+
+    state["tiles"] = [tile_record(t) for t in tiles]
     state["okapi_version"] = __version__
 
     def save() -> None:
@@ -288,10 +435,6 @@ def run_scan(
     solving = config.solve and solver is not None
     solve_failures = 0
     camera_failures = 0
-
-    def tile_sky(tile: Tile) -> SkyCoord:
-        """Where the tile centre is in the sky, fixed at ``t_ref`` (sidereal mode)."""
-        return altaz_to_radec(AltAzPosition(tile.az, tile.alt), site, t_ref)
 
     def capture(settings: ExposureSettings) -> CapturedImage | None:
         nonlocal camera_failures
@@ -309,14 +452,14 @@ def run_scan(
             )
         return None
 
-    def do_tile(tile: Tile) -> None:
+    def do_tile(tile: Tile | SkyTile) -> None:
         nonlocal solving, solve_failures
         key = str(tile.index)
         done = int(state["done"].get(key, 0))
         if done >= spec.frames_per_tile or key in state["skipped"]:
             return
-        pos = AltAzPosition(tile.az, tile.alt)
-        sky = tile_sky(tile) if spec.mode == "sidereal" else None
+        sky_ref, pos = aim_of(tile)
+        sky = sky_ref if spec.mode == "sidereal" else None
         try:
             if sky is not None:
                 alt_now = radec_to_altaz(sky, site, clock.now()).alt
@@ -357,11 +500,11 @@ def run_scan(
                         mount.wait_until_settled(config.settle_timeout)
                         mount.start_tracking()
                     else:
-                        cos_alt = math.cos(math.radians(tile.alt.to_value(u.deg)))
+                        cos_alt = math.cos(math.radians(pos.alt.to_value(u.deg)))
                         mount.slew_altaz(
                             AltAzPosition(
-                                tile.az + (offset[0] / cos_alt) * u.arcsec,
-                                tile.alt + offset[1] * u.arcsec,
+                                pos.az + (offset[0] / cos_alt) * u.arcsec,
+                                pos.alt + offset[1] * u.arcsec,
                             )
                         )
                         mount.wait_until_settled(config.settle_timeout)
@@ -390,8 +533,8 @@ def run_scan(
                 "start_time_utc": image.start_time.utc.isot,
                 "exposure_s": image.settings.exposure_s,
                 "iso": image.settings.iso,
-                "tile_az_deg": tile.az.value,
-                "tile_alt_deg": tile.alt.value,
+                "tile_az_deg": float(pos.az.to_value(u.deg)),
+                "tile_alt_deg": float(pos.alt.to_value(u.deg)),
                 "nominal_ra_deg": float(nominal.ra.deg),  # type: ignore[attr-defined]
                 "nominal_dec_deg": float(nominal.dec.deg),  # type: ignore[attr-defined]
                 "dither_arcsec": [float(offset[0]), float(offset[1])],
