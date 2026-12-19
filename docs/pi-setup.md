@@ -65,6 +65,10 @@ internet time or GPS time:
 uv run okapi doctor --mount-port /dev/serial/by-id/<handset> --gps-port /dev/serial/by-id/<gps>
 uv run okapi mount-info /dev/serial/by-id/<handset>
 ```
+Our handset is an older (2.x) one: it answers the version in two bytes and does not answer the
+location, time or tracking-mode queries, so `mount-info` says "no answer" for those and prints a
+warning (ADR 0009). The handset's own RA/Dec in that output uses whatever site is stored in it, so
+set the site on the handset's keypad once. Goto and tracking are still to be tried on the mount.
 Then follow the bring-up checklist in PROJECT_PLAN.md. Use `tmux` so a dropped SSH session does
 not stop a night: `tmux new -s night`, run `okapi night ...`, detach with Ctrl-B then D.
 

@@ -354,4 +354,90 @@ def test_report_shows_the_time_once_it_has_been_set(rig):
     report = rig.mount.read_report()
     assert report.time_utc is not None
     assert abs((report.time_utc - rig.clock.now()).to_value(u.s)) < 2
+    assert report.location is not None
     assert report.location[0] == pytest.approx(40.0, abs=1 / 3600)
+
+
+# -- an older handset (2.x): two-byte version, and no location / time / tracking-mode queries -----
+def old_handset(**kw):
+    return make_synscan_rig(firmware=Version(2, 2, 0), model=1, **kw)
+
+
+def test_an_older_handset_is_accepted_with_a_warning_not_refused():
+    r = old_handset()
+    assert r.mount.info.version == Version(2, 2, 0) and r.mount.info.version.is_legacy
+    assert any("older handset" in w for w in r.mount.warnings)
+    # its model byte is not in the v3.3 table, so it is not called the wrong handset
+    assert not any("not an alt-az" in w for w in r.mount.warnings)
+    assert "older handset" in r.mount.info.model_name
+
+
+def test_setting_site_and_time_on_a_handset_that_ignores_them_warns_and_goes_on():
+    r = old_handset(ignores="WHwht")
+    r.mount.set_site(r.site)
+    r.mount.set_time(r.clock.now())
+    assert any("location" in w for w in r.mount.warnings)
+    assert any("time" in w or "clock" in w for w in r.mount.warnings)
+    # okapi keeps the site itself, so RA/Dec still works
+    assert r.mount.get_radec() is not None
+
+
+def test_a_handset_that_takes_the_site_but_cannot_read_it_back_is_not_verified():
+    r = old_handset(ignores="wh")
+    r.mount.set_site(r.site)
+    r.mount.set_time(r.clock.now())
+    assert any("not verified" in w for w in r.mount.warnings)
+    assert [c[:1] for c in r.handset.commands if c[:1] in (b"W", b"H")] == [b"W", b"H"]
+
+
+def test_the_same_warning_is_not_repeated_by_setting_the_site_twice():
+    r = old_handset(ignores="Ww")
+    r.mount.set_site(r.site)
+    r.mount.set_site(r.site)
+    assert sum("did not answer the location command" in w for w in r.mount.warnings) == 1
+
+
+def test_a_wrong_reply_is_still_an_error_only_silence_is_tolerated():
+    class Garbled(FakeHandset):
+        def _handle(self, cmd: bytes) -> bytes:
+            return b"12345678x" if cmd[:1] == b"w" else super()._handle(cmd)
+
+    r = make_synscan_rig()
+    mount = SynScanMount(Garbled(r.physical, r.clock), r.clock)
+    with pytest.raises(ProtocolError, match="location"):
+        mount.read_report()
+
+
+def test_report_lists_what_the_handset_did_not_answer():
+    r = old_handset(ignores="wht")
+    report = r.mount.read_report()
+    assert report.unanswered == ("tracking mode", "location", "time")
+    assert report.tracking_mode is None and report.location is None and report.time_utc is None
+    assert report.altaz is not None  # position still reads
+
+
+def test_report_includes_the_handsets_own_ra_dec_for_diagnosis(rig):
+    report = rig.mount.read_report()
+    assert report.handset_radec is not None
+    ra, dec = report.handset_radec
+    truth = rig.physical.get_radec()
+    assert ra == pytest.approx(truth.ra.deg, abs=1e-3) and dec == pytest.approx(
+        truth.dec.deg, abs=1e-3
+    )
+    assert "RA/Dec" not in report.unanswered
+
+
+def test_report_copes_with_a_handset_that_ignores_ra_dec(rig):
+    r = make_synscan_rig(ignores="e")
+    report = r.mount.read_report()
+    assert report.handset_radec is None and "RA/Dec" in report.unanswered
+
+
+def test_a_negative_declination_comes_back_negative():
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3)
+    r.mount.set_site(r.site)
+    r.physical.slew_altaz(AltAzPosition(0 * u.deg, 5 * u.deg))  # north, low: dec near 90 - lat
+    r.mount.slew_altaz(AltAzPosition(180 * u.deg, 5 * u.deg))  # south, low: dec about lat - 90
+    r.mount.wait_until_settled(180 * u.s)
+    report = r.mount.read_report()
+    assert report.handset_radec is not None and report.handset_radec[1] < 0

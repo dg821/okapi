@@ -89,6 +89,14 @@ def test_version_example_from_the_document():
     assert str(parse_version(b"042507#")) == "4.37.07"
 
 
+def test_an_older_handset_sends_its_version_as_two_raw_bytes():
+    # seen on the real handset: V -> b"\\x02\\x02#"
+    v = parse_version(b"\x02\x02#")
+    assert v == Version(2, 2, 0) and v.is_legacy
+    assert str(v) == "2.2"
+    assert not parse_version(b"042507#").is_legacy
+
+
 def test_versions_order_correctly():
     assert Version(3, 38, 0) > Version(3, 3, 0) > Version(3, 0, 9)
 
@@ -187,6 +195,8 @@ def test_rate_limits_and_bad_axis():
 
 def test_command_lengths_for_framing():
     assert command_length(ord("z")) == 1
+    assert command_length(ord("e")) == 1  # read RA/Dec takes no argument (goto RA/Dec is "r")
+    assert command_length(ord("r")) == 18
     assert command_length(ord("K")) == 2
     assert command_length(ord("b")) == 18
     assert command_length(ord("P")) == 8

@@ -96,3 +96,24 @@ What it would buy: encoder-count positions with no firmware-version or alignment
 exact speed control for tracking instead of 0.25 arcsec/s steps, and no 5 s handset latency.
 Decision: not now, see ADR 0004.
 
+
+## What our handset actually answered (probed over serial, December 2026)
+
+Port `/dev/ttyUSB0` (USB-RS232 adapter), 9600 baud. Read-only queries only.
+
+| Sent | Reply | Meaning |
+|---|---|---|
+| `Kx` | `x#` | link works |
+| `V` | `\x02\x02#` | **two raw bytes**, not six hex digits: an older (2.x) handset, "2.2" |
+| `m` | `\x01#` | model byte 1; **not** in the v3.3 table (128-159 are alt-az) |
+| `J` | `\x01#` | "aligned", which means nothing on a freshly powered handset |
+| `z` | `00000000,ED210700#` then, after moving the tube by hand, `175C1E00,DF55DA00#` | Az 0.0 / Alt -26.5, then Az 32.9 / Alt -45.9: **encoders are live**; altitude zero is not the horizon until aligned |
+| `e` | `B94FFD00,2261D900#` | RA/Dec in the same 24-bit format: readable |
+| `L` | `0#` | no goto running: works |
+| `w`, `h`, `t` | nothing, even after 8 s | **location, time and tracking-mode queries are not answered** |
+
+Not yet tried (they move the mount or change settings): `W`, `H`, `T`, `b`, `M`, `P`.
+
+The handset's own RA/Dec implied a stored site latitude of 41.65 deg (the Dec at Az 0 is
+`90 - (lat - alt)`, and two readings at different altitudes gave the same latitude). That is
+a default, not our site (see ADR 0009). Az/Alt does not depend on it.

@@ -69,12 +69,22 @@ class Version:
     minor: int
     patch: int
 
+    @property
+    def is_legacy(self) -> bool:
+        """Older handsets (2.x) answer ``V`` with two raw bytes and follow an older command set."""
+        return self.major < 3
+
     def __str__(self) -> str:
+        if self.is_legacy:
+            return f"{self.major}.{self.minor}"
         return f"{self.major}.{self.minor:02d}.{self.patch:02d}"
 
 
 def parse_version(reply: bytes) -> Version:
-    """Six ASCII hex digits then ``#``: ``042507#`` is 4.37.07."""
+    """Six ASCII hex digits then ``#``: ``042507#`` is 4.37.07. An older handset sends its major
+    and minor as two raw bytes then ``#`` (``b"\\x02\\x02#"`` is 2.2), seen on the real handset."""
+    if len(reply) == 3 and reply.endswith(b"#"):
+        return Version(reply[0], reply[1], 0)
     if len(reply) != 7 or not reply.endswith(b"#"):
         raise ProtocolError(f"bad version reply {reply!r}")
     try:
@@ -196,7 +206,7 @@ def decode_rate_slew(command: bytes) -> tuple[int, float]:
 # -- command framing (used by the simulated handset) ------------------------------------------
 _FIXED_LENGTHS = {
     **dict.fromkeys("VmJzZeELMtwhp", 1),
-    **dict.fromkeys("bres", 18),
+    **dict.fromkeys("brs", 18),
     **dict.fromkeys("BRS", 10),
     "K": 2,
     "T": 2,

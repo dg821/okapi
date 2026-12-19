@@ -1,0 +1,40 @@
+# 0009: Accept an older handset, and treat location, time and tracking-mode queries as optional
+
+Status: accepted (December 2026)
+
+## Context
+
+The driver was written against the SynScan protocol v3.3 document, which says `V` answers six
+hex digits and that `w`, `h` and `t` read the stored location, time and tracking mode. On the
+real handset (docs/design/synscan-protocol-notes.md, "What our handset actually answered")
+`V` answered two raw bytes (`02 02`, read as 2.2), `m` answered 1, and `w`, `h` and `t` were
+never answered. `K`, `z`, `e` and `L` worked and the encoders followed the tube. So the link and
+the position queries are fine; the handset is simply an older dialect. The handshake failed on
+the version, and `mount-info` and `set_site` would have failed on the missing queries.
+
+## Decision
+
+* `parse_version` accepts the two-byte form and returns a legacy version (major below 3).
+  A legacy handset gets a warning that its location, time and tracking-mode commands may be
+  ignored and that goto and rate slews are untested, and it is not called "the wrong handset"
+  because of its model byte (those codes are the v3 table's).
+* Silence is tolerated only for queries okapi can do without (`w`, `h`, `t`, and the handset's
+  own RA/Dec `e`). A reply that is wrong is still a `ProtocolError`. The driver tells the two
+  apart with `NoReplyError`.
+* `set_site` and `set_time` send the command, read it back if the handset answers, and otherwise
+  warn and carry on. okapi works in Az/Alt and keeps the site and clock itself (ADR 0004), so
+  the handset's copies only matter to someone using its keypad. A read-back that disagrees is
+  still an error.
+* `mount-info` lists what the handset did not answer and prints the handset's own RA/Dec. That
+  RA/Dec is diagnosis only: it showed the handset was using a default site (41.65 deg north).
+* Tracking and goto are **not** changed. `T`, `b` and `P` may not behave on this firmware; if
+  they do not, they fail loudly (`hand control did not answer`), and a firmware update or a
+  different driver is a separate decision to make after trying them on the mount.
+
+## Consequences
+
+* `mount-info` works on the real handset. Nothing about goto accuracy or tracking is verified.
+* The simulator gained `ignores="..."` (command letters the handset never answers), a two-byte
+  `V` for firmware below 3, and `e`; its framing no longer treats `e` as an 18-byte command.
+* If a handset ever answers `w`/`h`/`t` differently from the document, the existing read-back
+  checks catch it.

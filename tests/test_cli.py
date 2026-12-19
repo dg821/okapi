@@ -29,10 +29,34 @@ def test_calibrate_without_ports_or_dry_run_refuses():
 def test_mount_info_dry_run_prints_the_handset_report():
     result = CliRunner().invoke(app, ["mount-info", "--dry-run"])
     assert result.exit_code == 0, result.output
-    for expected in ("firmware: 3.38.00", "DOB GOTO series", "aligned: no", "az/alt:", "UTC"):
+    for expected in (
+        "firmware: 3.38.00",
+        "DOB GOTO series",
+        "aligned: no",
+        "az/alt:",
+        "UTC",
+        "handset ra/dec:",
+    ):
         assert expected in result.stdout
     # a fresh simulated handset has never had its clock set: reported, not a crash
     assert "not set" in result.stdout
+
+
+def test_mount_info_on_an_older_handset_reports_what_it_answered_and_what_it_did_not(monkeypatch):
+    from okapi.mount.synscan_protocol import Version
+    from okapi.sim import make_synscan_rig
+
+    monkeypatch.setattr(
+        "okapi.cli.make_synscan_rig",
+        lambda: make_synscan_rig(firmware=Version(2, 2, 0), model=1, ignores="wht"),
+    )
+    result = CliRunner().invoke(app, ["mount-info", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    out = result.stdout
+    assert "firmware: 2.2 (older handset" in out
+    assert out.count("no answer") == 3  # tracking mode, location and time
+    assert "az/alt:" in out and "handset ra/dec:" in out
+    assert "warning: older handset firmware" in out
 
 
 def test_mount_info_needs_a_port_or_dry_run():
@@ -53,7 +77,7 @@ def test_mount_info_sends_only_queries():
 
     rig = make_synscan_rig()
     rig.mount.read_report()
-    allowed = {b"K", b"V", b"m", b"J", b"z", b"t", b"w", b"h"}
+    allowed = {b"K", b"V", b"m", b"J", b"z", b"t", b"w", b"h", b"e"}
     assert {c[:1] for c in rig.handset.commands} <= allowed
 
 

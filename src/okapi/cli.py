@@ -139,18 +139,34 @@ def mount_info(
         if mount is not None:
             mount._t.close()
     info = report.info
-    typer.echo(f"firmware: {info.version}")
+    legacy = " (older handset: two-byte version reply)" if info.version.is_legacy else ""
+    typer.echo(f"firmware: {info.version}{legacy}")
     typer.echo(f"model: {info.model} ({info.model_name})")
     typer.echo(f"aligned: {'yes' if info.aligned else 'no'}")
     typer.echo(
         f"az/alt: {report.altaz.az.to_value(u.deg):.4f}, {report.altaz.alt.to_value(u.deg):.4f} deg"
     )
-    typer.echo(f"handset tracking mode: {report.tracking_mode} (0 = off)")
-    typer.echo(f"handset location: {report.location[0]:.4f}, {report.location[1]:.4f} deg")
-    if report.time_utc is None:
+    none = "no answer (this handset does not support it; okapi does not need it)"
+    if report.tracking_mode is None:
+        typer.echo(f"handset tracking mode: {none}")
+    else:
+        typer.echo(f"handset tracking mode: {report.tracking_mode} (0 = off)")
+    if report.location is None:
+        typer.echo(f"handset location: {none}")
+    else:
+        typer.echo(f"handset location: {report.location[0]:.4f}, {report.location[1]:.4f} deg")
+    if "time" in report.unanswered:
+        typer.echo(f"handset time (UTC): {none}")
+    elif report.time_utc is None:
         typer.echo("handset time (UTC): not set (the handset clock holds an invalid date)")
     else:
         typer.echo(f"handset time (UTC): {report.time_utc.isot}")
+    if report.handset_radec is not None:
+        ra, dec = report.handset_radec
+        typer.echo(
+            f"handset ra/dec: {ra:.4f}, {dec:+.4f} deg (by the handset's own stored site; "
+            "unreliable until aligned, and not used by okapi)"
+        )
     for w in mount.warnings:
         typer.echo(f"warning: {w}")
 

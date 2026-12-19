@@ -59,6 +59,10 @@ RECOMMENDED_FIRMWARE = {3: Version(3, 38, 0), 4: Version(4, 38, 6)}  # protocol 
 SETTLE_POLL_S = 0.25
 
 
+class NoReplyError(MountError):
+    """The handset did not answer a command at all (as opposed to answering something wrong)."""
+
+
 @dataclass(frozen=True)
 class HandsetInfo:
     version: Version
@@ -67,6 +71,8 @@ class HandsetInfo:
 
     @property
     def model_name(self) -> str:
+        if self.version.is_legacy:
+            return f"model {self.model} (older handset: its model codes are not the v3.3 table)"
         if 128 <= self.model <= 143:
             return "AZ GOTO series"
         if 144 <= self.model <= 159:
@@ -80,10 +86,12 @@ class HandsetReport:
 
     info: HandsetInfo
     altaz: AltAzPosition
-    tracking_mode: int
-    location: tuple[float, float]  # (lat, lon) degrees
-    time_utc: Time | None  # None if the handset clock was never set; else per our reading of
-    # the document's offset/DST convention
+    tracking_mode: int | None  # None: the handset did not answer
+    location: tuple[float, float] | None  # (lat, lon) degrees; None: no answer
+    time_utc: Time | None  # None if the handset clock was never set (or it did not answer, see
+    # ``unanswered``); else per our reading of the document's offset/DST convention
+    handset_radec: tuple[float, float] | None = None  # (ra, dec) deg by the handset's own site
+    unanswered: tuple[str, ...] = ()  # queries this handset ignored: "tracking mode", ...
 
 
 class SynScanMount:
@@ -128,7 +136,19 @@ class SynScanMount:
                     return self._t.read_reply(REPLY_TIMEOUT_S, length)
                 except TransportTimeoutError:
                     continue
-        raise MountError(f"hand control did not answer {cmd[:1]!r}")
+        raise NoReplyError(f"hand control did not answer {cmd[:1]!r}")
+
+    def _optional(self, cmd: bytes, *, length: int | None = None) -> bytes | None:
+        """Ask once; ``None`` if this handset does not answer at all. For queries that only older
+        or simpler handsets leave out and that okapi can do without."""
+        try:
+            return self._exchange(cmd, length=length)
+        except NoReplyError:
+            return None
+
+    def _warn_once(self, text: str) -> None:
+        if text not in self.warnings:
+            self.warnings.append(text)
 
     def _ack(self, cmd: bytes) -> None:
         reply = self._exchange(cmd)
@@ -149,7 +169,13 @@ class SynScanMount:
                 f"firmware {version} is older than {baseline}, which protocol v3.3 describes; "
                 "some commands may differ"
             )
-        if not 128 <= model <= 159:
+        if version.is_legacy:
+            self.warnings.append(
+                f"older handset firmware ({version}): it answers the version query in the old "
+                "two-byte form and may ignore location, time and tracking-mode commands; "
+                "goto and variable-rate slews are untested on it"
+            )
+        elif not 128 <= model <= 159:
             self.warnings.append(info.model_name)
         return info
 
@@ -159,14 +185,48 @@ class SynScanMount:
         return self._site
 
     def read_report(self) -> HandsetReport:
-        """Read-only snapshot for bring-up (``okapi mount-info``): sends no motion or settings."""
-        mode = self._exchange(b"t", length=2, retries=2)[0]
-        location = decode_location(self._exchange(b"w", length=9, retries=2))
+        """Read-only snapshot for bring-up (``okapi mount-info``): sends no motion or settings.
+        A query this handset does not answer is reported as missing, not as a failure."""
+        unanswered: list[str] = []
+        mode_reply = self._optional(b"t", length=2)
+        if mode_reply is None:
+            unanswered.append("tracking mode")
+        location_reply = self._optional(b"w", length=9)
+        location = None
+        if location_reply is None:
+            unanswered.append("location")
+        else:
+            location = decode_location(location_reply)
+        time_utc = None  # never set is a finding to report, not a failure
+        time_reply = self._optional(b"h", length=9)
+        if time_reply is None:
+            unanswered.append("time")
+        else:
+            with contextlib.suppress(ProtocolError):
+                time_utc = decode_time(time_reply).to_utc()
+        return HandsetReport(
+            self.info,
+            self.get_altaz(),
+            mode_reply[0] if mode_reply else None,
+            location,
+            time_utc,
+            self._handset_radec(unanswered),
+            tuple(unanswered),
+        )
+
+    def _handset_radec(self, unanswered: list[str]) -> tuple[float, float] | None:
+        """The handset's own RA/Dec: for diagnosis only (it is wrong until aligned, and also by
+        any difference between its stored site and the real one). okapi never uses it."""
+        reply = self._optional(b"e")
+        if reply is None:
+            unanswered.append("RA/Dec")
+            return None
         try:
-            time_utc = decode_time(self._exchange(b"h", length=9, retries=2)).to_utc()
+            ra, dec = parse_position(reply)
         except ProtocolError:
-            time_utc = None  # never set: a finding to report, not a failure
-        return HandsetReport(self.info, self.get_altaz(), mode, location, time_utc)
+            unanswered.append("RA/Dec")
+            return None
+        return ra, signed(dec)
 
     # -- setup -------------------------------------------------------------------------------
     def set_pointing_model(self, model: PointingModel) -> None:
@@ -176,21 +236,46 @@ class SynScanMount:
                 self._lock_target()  # re-aim the running track through the new model
 
     def set_site(self, site: EarthLocation) -> None:
+        """Tell the handset where it is, and read it back. A handset that does not answer ``W``
+        or ``w`` is left as it is, with a warning: okapi works in Az/Alt and keeps the site
+        itself, so the handset's copy matters only to someone using its keypad."""
         lat, lon = float(site.lat.to_value(u.deg)), float(site.lon.to_value(u.deg))
-        self._ack(encode_location(lat, lon))
-        got_lat, got_lon = decode_location(self._exchange(b"w", length=9, retries=2))
-        if abs(got_lat - lat) > 2 / 3600 or abs(wrap180((got_lon - lon) * u.deg).value) > 2 / 3600:
-            raise MountError(
-                f"location read-back mismatch: sent {lat:.5f},{lon:.5f}, "
-                f"got {got_lat:.5f},{got_lon:.5f}"
+        try:
+            self._ack(encode_location(lat, lon))
+        except NoReplyError:
+            self._warn_once(
+                "the handset did not answer the location command; its site is unchanged"
             )
+        else:
+            back = self._optional(b"w", length=9)
+            if back is None:
+                self._warn_once("the handset does not answer location queries; site not verified")
+            else:
+                got_lat, got_lon = decode_location(back)
+                if (
+                    abs(got_lat - lat) > 2 / 3600
+                    or abs(wrap180((got_lon - lon) * u.deg).value) > 2 / 3600
+                ):
+                    raise MountError(
+                        f"location read-back mismatch: sent {lat:.5f},{lon:.5f}, "
+                        f"got {got_lat:.5f},{got_lon:.5f}"
+                    )
         self._site = site
 
     def set_time(self, t: Time) -> None:
-        self._ack(encode_time(t))
-        back = decode_time(self._exchange(b"h", length=9, retries=2)).to_utc()
-        if abs(float((back - t).to_value(u.s))) > 3.0:
-            raise MountError(f"time read-back mismatch: sent {t.utc.isot}, got {back.isot}")
+        """As ``set_site``: a handset that does not answer ``H`` or ``h`` keeps its own clock."""
+        try:
+            self._ack(encode_time(t))
+        except NoReplyError:
+            self._warn_once("the handset did not answer the time command; its clock is unchanged")
+            return
+        back = self._optional(b"h", length=9)
+        if back is None:
+            self._warn_once("the handset does not answer time queries; clock not verified")
+            return
+        back_utc = decode_time(back).to_utc()
+        if abs(float((back_utc - t).to_value(u.s))) > 3.0:
+            raise MountError(f"time read-back mismatch: sent {t.utc.isot}, got {back_utc.isot}")
 
     # -- position ----------------------------------------------------------------------------
     def get_altaz(self) -> AltAzPosition:

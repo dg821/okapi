@@ -45,6 +45,7 @@ class FakeHandset:
         aligned: bool = False,
         tracking_when_unaligned: bool = False,
         silent: bool = False,
+        ignores: str = "",
     ) -> None:
         self.mount = mount
         self._clock = clock
@@ -53,6 +54,7 @@ class FakeHandset:
         self.aligned = aligned
         self.tracking_when_unaligned = tracking_when_unaligned
         self.silent = silent  # never answers: for timeout tests
+        self.ignores = ignores  # command letters this handset never answers (e.g. "wht")
         self.tracking_mode = 0
         self.commands: list[bytes] = []  # everything received, for assertions
         self._in = bytearray()
@@ -96,10 +98,14 @@ class FakeHandset:
     # -- command handling --------------------------------------------------------------------
     def _handle(self, cmd: bytes) -> bytes:
         letter = chr(cmd[0])
+        if letter in self.ignores:
+            return b""
         if letter == "K":
             return cmd[1:2] + b"#"
         if letter == "V":
             f = self.firmware
+            if f.is_legacy:  # an older handset: major and minor as two raw bytes
+                return bytes([f.major, f.minor]) + b"#"
             return f"{f.major:02X}{f.minor:02X}{f.patch:02X}#".encode()
         if letter == "m":
             return bytes([self.model]) + b"#"
@@ -107,6 +113,8 @@ class FakeHandset:
             return bytes([int(self.aligned)]) + b"#"
         if letter in "zZ":
             return self._position_reply()
+        if letter in "eE":
+            return self._radec_reply()
         if letter in "bB":
             return self._goto(cmd)
         if letter == "L":
@@ -137,6 +145,14 @@ class FakeHandset:
         pos = self.mount.get_altaz()
         az, alt = encode_angle(pos.az.to_value(u.deg)), encode_angle(pos.alt.to_value(u.deg))
         return f"{az},{alt}#".encode()
+
+    def _radec_reply(self) -> bytes:
+        """The handset's own RA/Dec. Before a site is known it has nothing better than zeros."""
+        try:
+            c = self.mount.get_radec()
+        except MountError:
+            return b"00000000,00000000#"
+        return f"{encode_angle(c.ra.deg)},{encode_angle(c.dec.deg)}#".encode()
 
     def _goto(self, cmd: bytes) -> bytes:
         # Out of range or malformed: the handset just does not move.
