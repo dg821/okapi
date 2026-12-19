@@ -46,7 +46,7 @@ src/okapi/
 ```
 
 Added since: `astrometry/` (streak detection, observations, pipeline, identification), `orbits/`
-(two-body propagation, Gauss IOD, least-squares fit, simulator), `direction.py` (typed RA/Dec/Az/Alt, ADR 0007), `focus.py` (star-size meter, ADR 0008), `targets.py` (fixed, Az/Alt, GEO slot,
+(two-body propagation, Gauss IOD, least-squares fit, simulator), `direction.py` (typed RA/Dec/Az/Alt, ADR 0007), `focus.py` (star-size meter, ADR 0008), `session/goto.py` (one goto with read-back, ADR 0010), `targets.py` (fixed, Az/Alt, GEO slot,
 state vector, TLE via SGP4), `session/plan.py` and `session/night.py`, `sim_night.py` (a camera that
 renders stars and satellite streaks), `hardware.py` (real drivers wired together), `session/scan.py` and `session/calframes.py`.
 

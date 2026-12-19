@@ -10,6 +10,12 @@ First contact with the hand control (read-only, sends only queries):
 
     uv run okapi mount-info /dev/ttyUSB0      # or --dry-run to try it against a simulator
 
+One goto, with the position read back (no camera needed; asks before it moves):
+
+    uv run okapi goto --mount-port /dev/ttyUSB0 --az 100 --alt 40
+    uv run okapi goto --mount-port /dev/ttyUSB0 --gps-port /dev/ttyACM0 --ra 5h35m --dec -5d23m --track 60
+    uv run okapi goto --az 100 --alt 40 --dry-run
+
 Real calibration (with the cable and GPS attached):
 
     uv run okapi calibrate --mount-port /dev/ttyUSB0 --gps-port /dev/ttyACM0 \

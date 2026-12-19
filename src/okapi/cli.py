@@ -1,5 +1,6 @@
 """Command-line entry point."""
 
+import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,10 +29,12 @@ from okapi.mount.synscan import SynScanMount
 from okapi.mount.transport import SerialTransport
 from okapi.orbits.fit import OrbitFitError, determine_orbit
 from okapi.orbits.simulate import geo_state
+from okapi.sensors.base import GpsError
 from okapi.sensors.nmea import NmeaGps
 from okapi.session.calframes import CalFramesSpec, format_calframes, run_calframes
 from okapi.session.calibrate import CalibrationError
 from okapi.session.calibrate import calibrate as run_calibration
+from okapi.session.goto import GotoDeclinedError, GotoError, describe, run_goto
 from okapi.session.night import format_report, run_night
 from okapi.session.plan import NightPlan, PlanError, load_plan
 from okapi.session.scan import (
@@ -169,6 +172,145 @@ def mount_info(
         )
     for w in mount.warnings:
         typer.echo(f"warning: {w}")
+
+
+def _goto_target(
+    ra: str | None, dec: str | None, az: str | None, alt: str | None
+) -> tuple[SkyCoord | None, AltAzPosition | None]:
+    """Exactly one complete pointing, in sky or horizon form, else a usage error."""
+    sky, horizon = [v is not None for v in (ra, dec)], [v is not None for v in (az, alt)]
+    if any(sky) and any(horizon):
+        typer.echo("give the target as --ra/--dec or as --az/--alt, not both", err=True)
+        raise typer.Exit(code=2)
+    if not any(sky) and not any(horizon):
+        typer.echo("give the target: --ra and --dec, or --az and --alt", err=True)
+        raise typer.Exit(code=2)
+    if any(sky) and not all(sky):
+        typer.echo("a sky target needs both --ra and --dec", err=True)
+        raise typer.Exit(code=2)
+    if any(horizon) and not all(horizon):
+        typer.echo("a horizon target needs both --az and --alt", err=True)
+        raise typer.Exit(code=2)
+    try:
+        if ra is not None and dec is not None:
+            return SkyCoord(parse_ra(ra), parse_dec(dec), frame="icrs"), None
+        assert az is not None and alt is not None
+        return None, AltAzPosition(parse_az(az), parse_alt(alt))
+    except DirectionError as e:
+        typer.echo(f"goto error: {e}", err=True)
+        raise typer.Exit(code=2) from e
+
+
+def _goto_site(gps_port: str, fallback: Any) -> tuple[Any, str]:
+    """The site from the GPS if there is a port and a fix, else the fallback (or None)."""
+    if not gps_port:
+        return fallback, "fallback" if fallback is not None else ""
+    import serial
+
+    try:
+        port = serial.serial_for_url(gps_port, baudrate=9600, timeout=2.0)
+    except (OSError, serial.SerialException) as e:
+        typer.echo(f"could not open the GPS: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    try:
+        fix = NmeaGps(lambda: port.readline().decode("ascii", errors="ignore")).read_fix()
+        return fix.site, "GPS"
+    except GpsError as e:
+        if fallback is None:
+            typer.echo(f"no GPS fix ({e}) and no --fallback-lat/--fallback-lon", err=True)
+            return None, ""
+        typer.echo(f"no GPS fix ({e}); using the fallback site")
+        return fallback, "fallback"
+    finally:
+        port.close()
+
+
+@app.command()
+def goto(
+    ra: str | None = typer.Option(None, help="Target RA: degrees, 5.5h, 5h35m17s or 05:35:17"),
+    dec: str | None = typer.Option(None, help="Target Dec: degrees or -5d23m28s"),
+    az: str | None = typer.Option(None, help="Target azimuth, north through east, deg"),
+    alt: str | None = typer.Option(None, help="Target altitude, deg"),
+    mount_port: str = typer.Option("", help="Hand control serial device, e.g. /dev/ttyUSB0"),
+    gps_port: str = typer.Option("", help="GPS NMEA device (for the site), e.g. /dev/ttyACM0"),
+    fallback_lat: float | None = typer.Option(None, help="Site latitude if GPS has no fix"),
+    fallback_lon: float | None = typer.Option(None, help="Site longitude (east +)"),
+    fallback_height: float = typer.Option(0.0, help="Site height, metres"),
+    track: float = typer.Option(0.0, help="After arriving, track this long (s) and report drift"),
+    timeout: float = typer.Option(180.0, help="Give up and cancel the slew after this many s"),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask before moving."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Use a simulated mount."),
+) -> None:
+    """Slew the mount to one position and read back where it ended up.
+
+    The target is RA/Dec or Az/Alt. An RA/Dec target, and --track, need the site (a GPS port or
+    --fallback-lat/--fallback-lon). Until the mount is aligned against stars, positions are in
+    the handset's own frame (zero where it was powered on), so this tests how well the mount
+    reaches a position, not whether a star is in the eyepiece."""
+    sky, horizon = _goto_target(ra, dec, az, alt)
+    if not dry_run and not mount_port:
+        typer.echo("give --mount-port (e.g. /dev/ttyUSB0), or use --dry-run", err=True)
+        raise typer.Exit(code=2)
+    fallback = _fallback_site(fallback_lat, fallback_lon, fallback_height)
+    opened: SynScanMount | None = None
+    if dry_run:
+        rig = make_synscan_rig()
+        opened, clock, site, source = rig.mount, rig.clock, rig.site, "simulated"
+    else:
+        site, source = _goto_site(gps_port, fallback)
+        clock = SystemClock()
+    if (sky is not None or track > 0) and site is None:
+        typer.echo(
+            "that needs the site: give --gps-port, or --fallback-lat and --fallback-lon", err=True
+        )
+        raise typer.Exit(code=2)
+    if opened is None:
+        try:
+            opened = SynScanMount(SerialTransport(mount_port), clock)
+        except (MountError, OSError) as e:
+            typer.echo(f"could not talk to the hand control: {e}", err=True)
+            raise typer.Exit(code=1) from e
+    mount = opened
+    if site is not None:
+        typer.echo(f"site: {site.lat.deg:.4f}, {site.lon.deg:.4f} ({source})")
+    typer.echo(
+        "note: okapi has not aligned this mount against stars, so positions are in the handset's "
+        "own frame (zero where it was powered on); the mount reaching its target is what is tested"
+    )
+    try:
+        result = run_goto(
+            mount,
+            clock,
+            altaz=horizon,
+            radec=sky,
+            site=site,
+            timeout=timeout * u.s,
+            track=track * u.s,
+            confirm=None if yes or dry_run else lambda: typer.confirm("Move the telescope now?"),
+            say=typer.echo,
+        )
+    except GotoDeclinedError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(code=1) from e
+    except (GotoError, MountError, OSError) as e:
+        typer.echo(f"goto failed: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    except KeyboardInterrupt:
+        with contextlib.suppress(MountError, OSError):
+            mount.abort()
+        typer.echo("interrupted: the slew was cancelled", err=True)
+        raise typer.Exit(code=130) from None
+    finally:
+        mount.close()  # zeroes the axis rates and closes the port
+        for w in mount.warnings:
+            typer.echo(f"warning: {w}")
+    if result.track is not None:
+        typer.echo(
+            f"tracked {result.track.seconds:.0f} s: the mount's RA/Dec drifted "
+            f"{result.track.drift.to_value(u.arcsec):.1f} arcsec (encoders, not the sky: "
+            "check a star by eye)"
+        )
+    typer.echo(f"ended at {describe(result.arrived)}")
 
 
 def _report(rep: Any) -> None:

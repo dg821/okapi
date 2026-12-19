@@ -69,6 +69,17 @@ Our handset is an older (2.x) one: it answers the version in two bytes and does 
 location, time or tracking-mode queries, so `mount-info` says "no answer" for those and prints a
 warning (ADR 0009). The handset's own RA/Dec in that output uses whatever site is stored in it, so
 set the site on the handset's keypad once. Goto and tracking are still to be tried on the mount.
+Then try the mount, no camera needed. `okapi goto` shows where the mount is and where it will go,
+asks, slews, and reports the position it reads back:
+```
+uv run okapi goto --mount-port /dev/serial/by-id/<handset> --az 100 --alt 40
+uv run okapi goto --mount-port ... --gps-port ... --ra 5h35m --dec -5d23m --track 60
+```
+Do the Az/Alt one first: it sends only the goto. The RA/Dec form and `--track` also send the site
+and time to the handset (it may ignore them: you get a warning) and `--track` sends the handset's
+tracking-off and variable-rate slew commands, which are untested on an older handset. Keep a hand
+near the power switch. Positions are in the handset's own frame until the mount is aligned, so
+the thing measured is whether the mount reaches the position, not that a star is in the eyepiece.
 Then follow the bring-up checklist in PROJECT_PLAN.md. Use `tmux` so a dropped SSH session does
 not stop a night: `tmux new -s night`, run `okapi night ...`, detach with Ctrl-B then D.
 

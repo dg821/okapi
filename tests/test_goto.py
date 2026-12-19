@@ -1,0 +1,141 @@
+import astropy.units as u
+import pytest
+
+from okapi.coords import AltAzPosition, altaz_to_radec
+from okapi.mount.synscan_protocol import Version
+from okapi.session.goto import GotoDeclinedError, GotoError, run_goto
+from okapi.sim import make_synscan_rig
+
+
+@pytest.fixture
+def rig():
+    return make_synscan_rig(frame_rotation=(0 * u.deg,) * 3)
+
+
+def target(rig, az=100.0, alt=40.0) -> AltAzPosition:
+    return AltAzPosition(az * u.deg, alt * u.deg)
+
+
+def sent(rig, letter: bytes) -> list[bytes]:
+    return [c for c in rig.handset.commands if c[:1] == letter]
+
+
+def test_an_altaz_goto_arrives_and_reports_the_error(rig):
+    lines: list[str] = []
+    result = run_goto(rig.mount, rig.clock, altaz=target(rig), say=lines.append)
+    assert result.arrived.separation(target(rig)).to_value(u.arcsec) < 5
+    assert result.error.to_value(u.arcsec) < 5
+    assert result.seconds > 0
+    assert result.track is None
+    assert lines[0].startswith("now:") and lines[1].startswith("target:")
+    assert any(line.startswith("arrived:") for line in lines)
+
+
+def test_an_radec_goto_needs_the_site_and_lands_on_the_sky_position(rig):
+    sky = altaz_to_radec(target(rig), rig.site, rig.clock.now())
+    result = run_goto(rig.mount, rig.clock, radec=sky, site=rig.site)
+    # The arrival time is a guess from an assumed slew rate (2 deg/s here, 3 in the simulator),
+    # and the sky moves 15 arcsec per second: a few seconds' mistake is a minute or two of arc.
+    assert result.error.to_value(u.arcsec) < 120
+    assert sent(rig, b"W") and sent(rig, b"H")  # the site and time reached the handset
+
+
+def test_the_site_and_time_are_sent_before_any_motion(rig):
+    run_goto(rig.mount, rig.clock, altaz=target(rig), site=rig.site)
+    letters = [c[:1] for c in rig.handset.commands]
+    assert letters.index(b"W") < letters.index(b"b") and letters.index(b"H") < letters.index(b"b")
+
+
+def test_a_sky_target_without_a_site_is_refused_before_moving(rig):
+    sky = altaz_to_radec(target(rig), rig.site, rig.clock.now())
+    with pytest.raises(GotoError, match="site"):
+        run_goto(rig.mount, rig.clock, radec=sky)
+    assert not sent(rig, b"b")
+
+
+def test_tracking_without_a_site_is_refused_before_moving(rig):
+    with pytest.raises(GotoError, match="site"):
+        run_goto(rig.mount, rig.clock, altaz=target(rig), track=10 * u.s)
+    assert not sent(rig, b"b")
+
+
+def test_exactly_one_target_must_be_given(rig):
+    sky = altaz_to_radec(target(rig), rig.site, rig.clock.now())
+    with pytest.raises(ValueError, match="exactly one"):
+        run_goto(rig.mount, rig.clock)
+    with pytest.raises(ValueError, match="exactly one"):
+        run_goto(rig.mount, rig.clock, altaz=target(rig), radec=sky, site=rig.site)
+
+
+@pytest.mark.parametrize("alt", [2.0, 89.5, -10.0])
+def test_a_target_outside_the_altitude_limits_is_refused_before_moving(rig, alt):
+    with pytest.raises(GotoError, match="limits"):
+        run_goto(rig.mount, rig.clock, altaz=target(rig, alt=alt))
+    assert not sent(rig, b"b")
+
+
+def test_a_declined_confirmation_leaves_the_mount_alone(rig):
+    with pytest.raises(GotoDeclinedError, match="did not move"):
+        run_goto(rig.mount, rig.clock, altaz=target(rig), confirm=lambda: False)
+    assert not sent(rig, b"b")
+
+
+def test_the_confirmation_is_asked_once_after_the_plan_is_shown(rig):
+    asked: list[int] = []
+    lines: list[str] = []
+    run_goto(
+        rig.mount,
+        rig.clock,
+        altaz=target(rig),
+        confirm=lambda: bool(asked.append(len(lines)) or True),
+        say=lines.append,
+    )
+    assert len(asked) == 1 and asked[0] >= 3  # now / target / distance were already said
+
+
+def test_a_slew_that_never_finishes_is_cancelled(rig):
+    with pytest.raises(GotoError, match="cancelled"):
+        run_goto(rig.mount, rig.clock, altaz=target(rig, az=170.0), timeout=2 * u.s)
+    assert sent(rig, b"M")  # the handset was told to stop
+
+
+def test_progress_is_reported_while_slewing(rig):
+    lines: list[str] = []
+    run_goto(rig.mount, rig.clock, altaz=target(rig, az=170.0), say=lines.append)
+    assert sum(line.strip().startswith("slewing") for line in lines) >= 3
+
+
+def test_tracking_after_arriving_holds_the_sky_position_and_then_stops(rig):
+    sky = altaz_to_radec(target(rig), rig.site, rig.clock.now())
+    result = run_goto(rig.mount, rig.clock, radec=sky, site=rig.site, track=30 * u.s)
+    assert result.track is not None
+    assert result.track.steps >= 29
+    assert result.track.drift.to_value(u.arcsec) < 5
+    assert not rig.mount.is_tracking  # switched off again
+    here = rig.physical.true_altaz()
+    rig.clock.sleep(20)
+    assert rig.physical.true_altaz().separation(here).to_value(u.arcsec) < 1e-3  # axes stopped
+
+
+def test_without_tracking_the_sky_drifts_off_so_the_tracking_test_means_something(rig):
+    run_goto(rig.mount, rig.clock, altaz=target(rig))
+    rig.mount.set_site(rig.site)  # RA/Dec needs the site
+    first = rig.mount.get_radec()
+    rig.clock.sleep(60)
+    assert rig.mount.get_radec().separation(first).to_value(u.arcsec) > 300
+
+
+# -- an older handset that ignores location and time ---------------------------------------------
+def test_a_goto_on_an_older_handset_warns_and_still_moves():
+    r = make_synscan_rig(
+        frame_rotation=(0 * u.deg,) * 3, firmware=Version(2, 2, 0), model=1, ignores="WHwht"
+    )
+    result = run_goto(r.mount, r.clock, altaz=target(r), site=r.site)
+    assert result.error.to_value(u.arcsec) < 5
+    assert any("location" in w for w in r.mount.warnings)
+
+
+def test_a_handset_that_does_not_answer_the_goto_is_an_error_not_a_hang():
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, ignores="L")
+    with pytest.raises(Exception, match="did not answer"):
+        run_goto(r.mount, r.clock, altaz=target(r))

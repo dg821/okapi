@@ -72,7 +72,7 @@ class HandsetInfo:
     @property
     def model_name(self) -> str:
         if self.version.is_legacy:
-            return f"model {self.model} (older handset: its model codes are not the v3.3 table)"
+            return "older handset: its model codes are not the v3.3 table"
         if 128 <= self.model <= 143:
             return "AZ GOTO series"
         if 144 <= self.model <= 159:
