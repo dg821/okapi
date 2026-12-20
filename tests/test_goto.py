@@ -211,3 +211,40 @@ def test_the_commanded_rate_follows_the_target_not_a_multiple_of_it(rig):
     assert t is not None
     az = [a for a, _ in t.rates[5:]]
     assert 5 < sum(az) / len(az) < 15  # about 9.7 arcsec/s at this place in the sky
+
+
+def legacy_rig(**kw):
+    from okapi.mount.synscan_protocol import Version
+
+    return make_synscan_rig(
+        frame_rotation=(0 * u.deg,) * 3, firmware=Version(2, 2, 0), model=1, **kw
+    )
+
+
+def test_a_handset_that_loses_motion_on_every_rate_command_still_tracks_closely():
+    """Measured on the real one: sending a rate every 1.4 s gave 58-68 % of the speed."""
+    r = legacy_rig(restart_loss_s=0.5)
+    sky = altaz_to_radec(target(r, 270.0, 40.0), r.site, r.clock.now())
+    t = run_goto(r.mount, r.clock, radec=sky, site=r.site, track=120 * u.s).track
+    assert t is not None
+    assert t.worst.to_value(u.arcsec) < 25, t.worst
+    assert t.drift.to_value(u.arcsec) < 15
+    az, alt = t.rates[-1]
+    assert 9.7 < az < 14 and -17 < alt < -11.5  # a little above the sky rate: the loss made up
+
+
+def test_the_older_handset_is_sent_a_rate_every_five_seconds_not_every_second():
+    r = legacy_rig(restart_loss_s=0.5)
+    sky = altaz_to_radec(target(r, 270.0, 40.0), r.site, r.clock.now())
+    before = len(sent(r, b"P"))
+    run_goto(r.mount, r.clock, radec=sky, site=r.site, track=60 * u.s)
+    rate_commands = len(sent(r, b"P")) - before
+    assert rate_commands <= 2 * (60 / 5 + 3)  # two per re-aim, plus the stop at the end
+
+
+def test_a_current_handset_is_still_re_aimed_every_step():
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3)
+    sky = altaz_to_radec(target(r, 270.0, 40.0), r.site, r.clock.now())
+    before = len(sent(r, b"P"))
+    run_goto(r.mount, r.clock, radec=sky, site=r.site, track=30 * u.s)
+    assert len(sent(r, b"P")) - before >= 2 * 25

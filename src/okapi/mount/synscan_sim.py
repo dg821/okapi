@@ -50,6 +50,7 @@ class FakeHandset:
         overshoot: float = 0.0,
         return_pause_s: float | None = None,
         rate_scale: float = 1.0,
+        restart_loss_s: float = 0.0,
     ) -> None:
         self.mount = mount
         self._clock = clock
@@ -66,6 +67,7 @@ class FakeHandset:
         self.overshoot = overshoot
         self.return_pause_s = return_pause_s
         self.rate_scale = rate_scale  # the axes turn at this fraction of the commanded rate
+        self.restart_loss_s = restart_loss_s  # each rate command stalls the axes this long
         self._return_to: AltAzPosition | None = None
         self._return_at: float | None = None
         self.tracking_mode = 0
@@ -250,5 +252,6 @@ class FakeHandset:
             self.mount.set_axis_rates(
                 self._rates[AZ_AXIS] / 3600.0 * u.deg / u.s,
                 self._rates[ALT_AXIS] / 3600.0 * u.deg / u.s,
+                delay=self.restart_loss_s * u.s,
             )
         return b"#"

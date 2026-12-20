@@ -96,7 +96,7 @@ class FakeMount:
             )
         if self._rates is not None:
             t0, rep0, az_rate, alt_rate = self._rates
-            dt = (self._clock.monotonic() - t0) * u.s
+            dt = max(0.0, self._clock.monotonic() - t0) * u.s  # t0 may be in the future
             return self._to_true(AltAzPosition(rep0.az + az_rate * dt, rep0.alt + alt_rate * dt))
         if self._tracking and self._target is not None:
             return radec_to_altaz(self._target, self._require_site(), self._clock.now())
@@ -107,8 +107,11 @@ class FakeMount:
         self._true = self.true_altaz()
         self._rates = None
 
-    def set_axis_rates(self, az_rate: u.Quantity, alt_rate: u.Quantity) -> None:
-        """Drive the mount's own axes at constant rates; zero for both stops them."""
+    def set_axis_rates(
+        self, az_rate: u.Quantity, alt_rate: u.Quantity, delay: u.Quantity = 0 * u.s
+    ) -> None:
+        """Drive the mount's own axes at constant rates; zero for both stops them. ``delay`` is
+        how long the axes take to start turning after the command (they stand still meanwhile)."""
         if self._slew is not None:
             self._settle()
             if self._slew is not None:
@@ -118,7 +121,7 @@ class FakeMount:
         self._target = None
         if az_rate != 0 * u.deg / u.s or alt_rate != 0 * u.deg / u.s:
             self._rates = (
-                self._clock.monotonic(),
+                self._clock.monotonic() + float(delay.to_value(u.s)),
                 self._to_reported(self._true),
                 az_rate.to(u.deg / u.s),
                 alt_rate.to(u.deg / u.s),

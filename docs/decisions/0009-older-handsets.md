@@ -97,3 +97,18 @@ handset will not read the site back, `okapi mount-info --gps-port ...` compares 
 the one computed from the GPS site and the Pi's clock (`mount/handset_check.py`): a difference in
 RA is clock or longitude, in Dec latitude, and the handset is checked in either J2000 or of-date
 coordinates, whichever it turns out to use.
+
+### Refinement: the older handset loses motion on every rate command (measured)
+
+`okapi ratetest` at 12 arcsec/s: sent once, each axis turns at 95-101 % of the commanded rate in
+both directions (also at 8, 15 and 30 arcsec/s); sent again every 1.4 s, the same rate gives only
+58-68 %. Each rate command costs the axis about half a second of motion, even when the rate is
+unchanged (the "starts 0.2-0.5 s late" in every run is the same effect). Re-aiming every step, as
+Pi-driven tracking did, therefore lost about a third of the motion, and the proportional loop made
+it up with a steady position error (10 arcsec) and rates 1.5 times the sky's.
+
+So on firmware 2.x `track_step` re-aims only every 5 s (`LEGACY_RESEND_S`) and raises the rate by
+the known loss (`LEGACY_RESTART_LOSS_S` = 0.5 s over the 5 s cycle, about 11 %). Newer handsets are
+still re-aimed every step. The 0.5 s is one measurement on one handset: `ratetest --resend 5`
+should now read about 90 %. Unexplained: the mount also lurched about 140 arcsec in one cycle on
+one axis every 30 s or so, then was pulled back; the cause (stick-slip?) is not known.

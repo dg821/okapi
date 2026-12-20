@@ -61,6 +61,11 @@ SETTLE_POLL_S = 0.25
 # then judged finished when the tube has not moved for STILL_TIME_S and is at its target. A tube
 # that is still but not at its target may be pausing (the real handset overshoots, then comes
 # back), so it gets STALL_TIME_S to move again before the goto is given up on.
+# The older handset (firmware 2.x) loses about half a second of motion every time it is sent a
+# rate, even the same one: measured 58-68 % of the commanded speed with a re-send every 1.4 s,
+# 100 % when sent once. So it is re-aimed rarely, and the rate is raised to make up the loss.
+LEGACY_RESEND_S = 5.0
+LEGACY_RESTART_LOSS_S = 0.5
 TRACK_GAIN = 0.6  # the share of the position error taken out per step (1 would close it at once)
 STILL_ANGLE = 0.003 * u.deg
 STILL_TIME_S = 3.0
@@ -555,6 +560,15 @@ class SynScanMount:
         with self._lock:
             if not self._tracking or self._target is None:
                 return
+            seen = self._clock.monotonic()
+            legacy = self.info.version.is_legacy
+            half = 0.5 * float(self._period.to_value(u.s))
+            if (
+                legacy
+                and self._last_step is not None
+                and seen - self._last_step < LEGACY_RESEND_S - half
+            ):
+                return  # too soon: every rate sent costs this handset some motion
             site, now = self._require_site(), self._clock.now()
             measured = self.get_altaz()
             aim_now = self._model.to_reported(radec_to_altaz(self._target, site, now))
@@ -569,10 +583,12 @@ class SynScanMount:
             # plus the time these exchanges take (about 1.5 s on the older handset). Aim for the
             # target's place then, and take only part of the gap per step so a slow cycle cannot
             # make it overshoot and swing.
-            seen = self._clock.monotonic()
-            cycle = self._period if self._last_step is None else (seen - self._last_step) * u.s
+            if self._last_step is not None:
+                cycle = (seen - self._last_step) * u.s
+            else:  # the first step: the next one is a whole re-send interval away on the old kind
+                cycle = LEGACY_RESEND_S * u.s if legacy else self._period
             self._last_step = seen
-            period = min(max(cycle, self._period), 3 * self._period)
+            period = min(max(cycle, self._period), max(3 * self._period, 2 * LEGACY_RESEND_S * u.s))
             aim = self._model.to_reported(radec_to_altaz(self._target, site, now + period))
             sky_az = wrap180(aim.az - aim_now.az) / period  # the target's own motion
             sky_alt = (aim.alt - aim_now.alt) / period
@@ -584,6 +600,9 @@ class SynScanMount:
                 raise MountError(
                     "tracking rate too high (target near the zenith?). Motors stopped."
                 )
+            if legacy:
+                kept = max(0.2, 1.0 - LEGACY_RESTART_LOSS_S / float(period.to_value(u.s)))
+                az_rate, alt_rate = az_rate / kept, alt_rate / kept  # make up the lost motion
             self.last_rates = (
                 float(az_rate.to_value(u.arcsec / u.s)),
                 float(alt_rate.to_value(u.arcsec / u.s)),

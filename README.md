@@ -141,6 +141,12 @@ Nothing here needs you to look at the sky. Keep the tube's path clear, and do th
   but a step takes about 1.5 s on this handset. It now uses the measured cycle time and takes 60 %
   of the position error per step. Rerun with `--track 120 --track-log a6.csv` and paste the
   summary line; the CSV has the drift and the rates set at every step.
+  Third result: `ratetest --rate 12 --resend 1.4` gave 58-68 % where a single send gives about
+  100 %: the handset loses about 0.5 s of motion on every rate command. Tracking on it now
+  re-aims every 5 s and makes up the loss. Rerun the 120 s tracking test with `--track-log` and
+  paste the summary; the drift should sit within a few arcseconds. Check the model with
+  `uv run okapi ratetest --mount-port /dev/ttyUSB0 --rate 12 --seconds 20 --resend 5 --yes`
+  (expect about 88-90 %).
 - [ ] **A7. How does the handset answer rate commands?**
   `uv run okapi ratetest --mount-port /dev/ttyUSB0 --trace`  (asks first; moves a few arcminutes)
   It turns each axis both ways at 30 arcsec/s for 6 s with no feedback and reports the speed it
