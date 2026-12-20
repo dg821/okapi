@@ -122,3 +122,9 @@ Second probe (goto and abort over the same link, December 2026): `b` was carried
 slewed and stopped at `0E37E000`); `L` answered `1#` forever afterwards, including with the tube
 stopped, so it cannot be used to detect the end of a goto on this handset; `M` and the rate-zero
 `P` commands were acknowledged with `#`. Whether a non-zero `P` makes the axes move is not yet known.
+
+Third probe (gotos in both directions): moving an axis the positive way (azimuth clockwise, altitude
+up) lands within about 30 arcsec (a 16-bit step is 20 arcsec). Moving it the negative way ends
+2.996 deg past the target and stays there, in both axes (az 90 to 0 ended at 357.003; az to 270
+ended at 267.004; a downward goto to alt 20 ended at 17.009). `L` stays `1#` after every goto.
+The driver finishes backwards gotos with a positive one (ADR 0009).

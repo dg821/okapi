@@ -62,17 +62,27 @@ handset is about 3 s after every goto; a goto that stalls far from its target al
 and the caller sees the large error. The same trace showed the handset acknowledging the
 rate-zero `P` commands and `M`.
 
-### Refinement: still is not the same as arrived (found on the third real goto)
+### Refinement: negative moves overshoot by 3 deg (found on the third and fourth real gotos)
 
-A goto from az 90 to az 0 ended at az 357.003: the tube ran 3 deg past the target (the goto
-towards increasing azimuth, 0 to 90, landed within 31 arcsec). Minutes later `mount-info` still
-read 357.0031, so the handset was not pausing before a final approach: it stopped there, and why
-is open (a seam at 0/360, a decreasing-azimuth effect, or a limit; step A2b of the README's bring-up
-checklist has the moves that tell them apart). The guess that it would come back was wrong.
+The handset lands within about 30 arcsec when an axis moves the positive way (clockwise, up) but
+stops about 3 deg (2.996) past the target when it moves the other way, and stays there: az 90 to 0
+ended at 357.003, 270 target ended at 267.004 (still there minutes later), and a downward goto to
+alt 20 ended at 17.009. It does not come back by itself (checked over 20 s and over minutes), so
+"still" is not "arrived".
 
-What the change does regardless: being still ends a goto only when the tube is also within
-`NEAR_TARGET` (0.05 deg) of the target. A tube that is still elsewhere gets `STALL_TIME_S` (20 s)
-to move again and is then given up on with a warning that says how far short it stopped, so a
-stall is reported as a stall and not as an arrival. The simulated handset can overshoot, pause
-and return (`overshoot`, `return_pause_s`) to test that waiting; the real one has not been seen
-doing it.
+* A goto ends on the position only when the tube is still for `STILL_TIME_S` *and* within
+  `NEAR_TARGET` (0.05 deg) of the target, or has been still for `STALL_TIME_S` (20 s) anywhere,
+  in which case a warning says how far short it stopped.
+* On a legacy handset, a goto that moves an axis backwards (more than `NEAR_TARGET`) is followed by
+  a second goto, started by `is_slewing` itself, from where the tube ended up. Every caller
+  already waits on `is_slewing`, so none of them changes. The second move aims each axis only where
+  it must go forward, so a small backwards correction cannot overshoot again. A miss larger than
+  `MAX_APPROACH` (10 deg) is treated as a stall and not corrected.
+* A downward goto to an altitude within `OVERSHOOT_GUARD` (3.5 deg) of the 5 deg limit is refused
+  on a legacy handset, because the overshoot would carry the tube below the limit.
+* The simulator reproduces it: `overshoot` (deg, backwards axes only) and `return_pause_s`
+  (None: stays there).
+
+Assumed, not measured: that the overshoot applies to every backwards move and not only long ones,
+and that a short positive move lands as accurately as the long ones did. The next real goto with
+`--trace` checks both.

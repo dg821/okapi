@@ -95,14 +95,15 @@ Nothing here needs you to look at the sky. Keep the tube's path clear, and do th
 - [ ] **A2. Repeatability**
   Go to `--az 0 --alt 40`, then `--az 90 --alt 40`, then `--az 0 --alt 40` again.
   Pass: every reported error is a few tens of arcseconds at most (our handset lands about 20 arcsec
-  low: one 16-bit step), and the last position matches the first. Known problem: going from az 90
-  to az 0 stopped at az 357.003, about 3 deg past the target, and stayed there. Run A2b to find out
-  when it happens.
-- [ ] **A2b. The azimuth overshoot.** Each on one line, with `--yes`, and note where each ends:
-  from wherever you are, `--az 100 --alt 40` (increasing, across the 0/360 seam); then
-  `--az 10 --alt 40` (decreasing, no seam); then `--az 0 --alt 40` (decreasing to 0 without
-  crossing); then `--az 270 --alt 40` (decreasing across the seam). Add `--trace` to the one that
-  misses. The pattern says whether the seam, the direction or the target 0 itself is the problem.
+  low: one 16-bit step), and the last position matches the first.
+- [ ] **A2b. Backwards moves.** This handset lands correctly when an axis moves clockwise or up, but
+  stops about 3 deg past the target when it moves counterclockwise or down (az 90 to 0 ended at
+  357.003; a move down to alt 20 ended at 17.009). The driver now follows a backwards goto with a
+  short forward one. Check it on the real mount, each on one line with `--yes`:
+  `--az 100 --alt 40`, then `--az 10 --alt 40`, then `--az 10 --alt 20` (down), then
+  `--az 270 --alt 30`. Pass: every one ends within about 30 arcsec of its target, on its own, and
+  the backwards ones take a few seconds longer. Add `--trace` to one backwards move: you should see
+  two `b` commands, the second moving about 3 deg forward.
 - [ ] **A3. Abort**
   Start `--az 180 --alt 40`, press Ctrl-C partway, then run `uv run okapi mount-info /dev/ttyUSB0`
   twice a few seconds apart. Pass: the trace shows the stop command (`M`) answered, and the two

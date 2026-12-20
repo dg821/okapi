@@ -65,6 +65,11 @@ STILL_ANGLE = 0.003 * u.deg
 STILL_TIME_S = 3.0
 NEAR_TARGET = 0.05 * u.deg
 STALL_TIME_S = 20.0
+# The real 2.x handset lands within a few arcseconds when an axis moves in the positive direction
+# (clockwise, up) but stops about 3 deg past the target when it moves the other way, and stays
+# there. So every goto is finished with a positive move: see ``_start_final_approach``.
+MAX_APPROACH = 10.0 * u.deg  # a miss bigger than this is a stall, not an overshoot to correct
+OVERSHOOT_GUARD = 3.5 * u.deg  # downward targets this close to the altitude limit are refused
 
 
 _NO_RATE_SLEWS = (
@@ -141,6 +146,7 @@ class SynScanMount:
         # was still, we stop asking it and go by the position alone.
         self._l_unreliable = False
         self._goto_target: AltAzPosition | None = None
+        self._pending_final: AltAzPosition | None = None  # finish with a positive move to this
         self._still_pos: AltAzPosition | None = None
         self._still_since = 0.0
         self._target: SkyCoord | None = None
@@ -317,14 +323,38 @@ class SynScanMount:
                 f"altitude {pos.alt:.1f} outside [{MIN_ALTITUDE}, {MAX_ALTITUDE}]"
             )
 
+    def _moves_backwards(self, start: AltAzPosition, target: AltAzPosition) -> bool:
+        """Does this goto turn an axis the negative way (counterclockwise, down) noticeably?"""
+        return bool(
+            wrap180(target.az - start.az) < -NEAR_TARGET or target.alt - start.alt < -NEAR_TARGET
+        )
+
     def slew_altaz(self, target: AltAzPosition) -> None:
+        """Start a goto and return. On an older handset a goto that turns an axis the negative way
+        ends about 3 deg past the target, so it is followed by a short positive one that
+        ``is_slewing`` starts by itself: callers just wait for ``is_slewing`` to go False."""
         self._check_limits(target)
         with self._lock:
             self._stop_rates()
+            backwards = False
+            if self.info.version.is_legacy:
+                start = self.get_altaz()
+                backwards = self._moves_backwards(start, target)
+                if (
+                    backwards
+                    and target.alt < start.alt
+                    and target.alt < MIN_ALTITUDE + OVERSHOOT_GUARD
+                ):
+                    raise MountLimitError(
+                        f"altitude {target.alt:.1f} is too close to the {MIN_ALTITUDE} limit to "
+                        "move down to: this handset overshoots about 3 deg when moving down. "
+                        "Go to a lower altitude from below, or pick a higher target"
+                    )
             self._ack(
                 encode_position_command("b", target.az.to_value(u.deg), target.alt.to_value(u.deg))
             )
             self._goto_target = target
+            self._pending_final = target if backwards else None
             self._still_pos = None
             self._resume = self._tracking
 
@@ -357,6 +387,8 @@ class SynScanMount:
         pos, still = self._still_seconds()
         if still < STILL_TIME_S:
             return False
+        if self._pending_final is not None:
+            return True  # a backwards goto ends short of its target: the finishing move follows
         target = self._goto_target
         if target is None or pos.separation(target) <= NEAR_TARGET:
             return True
@@ -369,6 +401,29 @@ class SynScanMount:
         return True
 
     def _slew_in_progress(self) -> bool:
+        """Is a goto running, including the positive finishing move after a backwards one?"""
+        if self._goto_running():
+            return True
+        return self._start_final_approach()
+
+    def _start_final_approach(self) -> bool:
+        """After a goto that turned an axis the negative way, the tube is about 3 deg past the
+        target. Go there again, aiming only where an axis must move forward: a small backwards
+        correction would overshoot by the same 3 deg again."""
+        goal, self._pending_final = self._pending_final, None
+        if goal is None:
+            return False
+        here = self.get_altaz()
+        if not NEAR_TARGET < here.separation(goal) < MAX_APPROACH:
+            return False  # already there, or too far off to be this overshoot
+        az = goal.az if wrap180(goal.az - here.az) > 0 * u.deg else here.az
+        alt = goal.alt if goal.alt > here.alt else here.alt
+        self._ack(encode_position_command("b", az.to_value(u.deg), alt.to_value(u.deg)))
+        self._goto_target = goal
+        self._still_pos = None
+        return True
+
+    def _goto_running(self) -> bool:
         """Is a goto running? The handset's ``L`` says so, unless it has shown that it keeps
         saying "yes" after the tube has stopped (seen on the real 2.x handset); from then on the
         answer comes from the position (``_goto_over``)."""
@@ -415,6 +470,7 @@ class SynScanMount:
         with self._lock:
             self._ack(b"M")
             self._goto_target = None
+            self._pending_final = None
             self._stop_rates()
             if self._tracking:
                 self._lock_target()

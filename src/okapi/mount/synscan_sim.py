@@ -7,7 +7,6 @@ configurable so tests can exercise both possibilities (see ``tracking_when_unali
 """
 
 import contextlib
-import math
 
 import astropy.units as u
 from astropy.time import Time, TimeDelta
@@ -49,7 +48,7 @@ class FakeHandset:
         ignores: str = "",
         l_stuck: bool = False,
         overshoot: float = 0.0,
-        return_pause_s: float = 0.0,
+        return_pause_s: float | None = None,
     ) -> None:
         self.mount = mount
         self._clock = clock
@@ -60,8 +59,9 @@ class FakeHandset:
         self.silent = silent  # never answers: for timeout tests
         self.ignores = ignores  # command letters this handset never answers (e.g. "wht")
         self.l_stuck = l_stuck  # L answers "goto in progress" forever, as the real handset does
-        # a goto runs ``overshoot`` deg past the target in azimuth, waits ``return_pause_s`` and
-        # then comes back, as the real handset appears to (an anti-backlash final approach)
+        # A goto that turns an axis the negative way (az decreasing, alt decreasing) ends
+        # ``overshoot`` deg past the target, as the real handset does; with ``return_pause_s`` it
+        # comes back after that many seconds, otherwise it stays there. Positive moves are exact.
         self.overshoot = overshoot
         self.return_pause_s = return_pause_s
         self._return_to: AltAzPosition | None = None
@@ -173,14 +173,18 @@ class FakeHandset:
             first, second = cmd[1:].decode("ascii").split(",")
             az, alt = decode_angle(first), signed(decode_angle(second))
             goal = AltAzPosition(az * u.deg, alt * u.deg)
+            here = self.mount.get_altaz()
+            dead_zone = 0.001 * u.deg  # a move this small is not a move
+            az_back = bool(wrap180(goal.az - here.az) < -dead_zone)
+            alt_back = bool(goal.alt - here.alt < -dead_zone)
             self._return_to, self._return_at = None, None
-            if self.overshoot:
-                travel = wrap180(goal.az - self.mount.get_altaz().az).to_value(u.deg)
-                past = goal.az + math.copysign(self.overshoot, travel) * u.deg
-                self.mount.slew_altaz(AltAzPosition(past, goal.alt))
+            aim = AltAzPosition(
+                goal.az - self.overshoot * u.deg if az_back else goal.az,
+                goal.alt - self.overshoot * u.deg if alt_back else goal.alt,
+            )
+            self.mount.slew_altaz(aim)
+            if self.overshoot and (az_back or alt_back) and self.return_pause_s is not None:
                 self._return_to = goal
-            else:
-                self.mount.slew_altaz(goal)
         return b"#"
 
     def _finish_the_approach(self) -> None:
@@ -189,7 +193,7 @@ class FakeHandset:
             return
         now = self._clock.monotonic()
         if self._return_at is None:
-            self._return_at = now + self.return_pause_s
+            self._return_at = now + (self.return_pause_s or 0.0)
         elif now >= self._return_at:
             goal, self._return_to, self._return_at = self._return_to, None, None
             self.mount.slew_altaz(goal)

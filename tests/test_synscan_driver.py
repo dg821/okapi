@@ -6,7 +6,7 @@ from okapi.coords import AltAzPosition, altaz_to_radec, radec_to_altaz
 from okapi.mount.base import MountError, MountLimitError
 from okapi.mount.fake import FakeMount
 from okapi.mount.synscan import SynScanMount
-from okapi.mount.synscan_protocol import ProtocolError, Version
+from okapi.mount.synscan_protocol import ProtocolError, Version, decode_angle
 from okapi.mount.synscan_sim import FakeHandset
 from okapi.sim import make_synscan_rig
 
@@ -569,28 +569,105 @@ def test_abort_forgets_the_goto():
     assert r.mount.get_altaz().separation(here) < 1 * u.arcsec
 
 
-# -- a handset that overshoots, pauses and comes back (seen going from az 90 to az 0) -------------
-def overshooting_rig(pause_s: float):
+# -- a handset that overshoots when an axis moves the negative way (the real 2.x one) -------------
+def overshooting_rig(*, pause_s: float | None = None, l_stuck: bool = True, legacy: bool = False):
+    kw = {"firmware": Version(2, 2, 0), "model": 1} if legacy else {}
     r = make_synscan_rig(
-        frame_rotation=(0 * u.deg,) * 3, l_stuck=True, overshoot=3.0, return_pause_s=pause_s
+        frame_rotation=(0 * u.deg,) * 3,
+        l_stuck=l_stuck,
+        overshoot=3.0,
+        return_pause_s=pause_s,
+        **kw,
     )
     r.mount.set_site(r.site)
     return r
 
 
-def test_a_pause_before_the_final_approach_is_waited_out_not_taken_for_arrival():
-    r = overshooting_rig(pause_s=6.0)  # longer than the 3 s of stillness that ends a goto at target
-    for az in (90.0, 0.0):  # one in each direction: the overshoot is on the far side each time
-        goal = AltAzPosition(az * u.deg, 40 * u.deg)
-        r.mount.slew_altaz(goal)
-        r.mount.wait_until_settled(180 * u.s)
-        assert r.mount.get_altaz().separation(goal) < 1 * u.arcsec
+def goto_and_wait(r, az: float, alt: float):
+    goal = AltAzPosition(az * u.deg, alt * u.deg)
+    r.mount.slew_altaz(goal)
+    r.mount.wait_until_settled(180 * u.s)
+    return goal
+
+
+def test_a_pause_before_the_handsets_own_return_is_waited_out_not_taken_for_arrival():
+    r = overshooting_rig(pause_s=6.0)  # a handset that is not recognised as the older kind
+    goto_and_wait(r, 90.0, 40.0)
+    goal = goto_and_wait(r, 0.0, 40.0)  # the negative move: it overshoots, waits 6 s, comes back
+    assert r.mount.get_altaz().separation(goal) < 1 * u.arcsec
 
 
 def test_a_tube_that_stays_away_from_the_target_is_given_up_on_with_a_warning():
-    r = overshooting_rig(pause_s=60.0)  # it never comes back within the time we are willing to wait
-    goal = AltAzPosition(90 * u.deg, 40 * u.deg)
-    r.mount.slew_altaz(goal)
-    r.mount.wait_until_settled(180 * u.s)
+    r = overshooting_rig(pause_s=60.0)  # never comes back within the time we are willing to wait
+    goto_and_wait(r, 90.0, 40.0)
+    goal = goto_and_wait(r, 0.0, 40.0)
     assert r.mount.get_altaz().separation(goal) > 2 * u.deg
     assert any("gave up waiting" in w for w in r.mount.warnings)
+
+
+@pytest.mark.parametrize("l_stuck", [True, False])
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ((90.0, 40.0), (30.0, 40.0)),  # azimuth backwards
+        ((0.0, 50.0), (0.0, 20.0)),  # altitude down
+        ((90.0, 50.0), (30.0, 20.0)),  # both
+        ((340.0, 40.0), (10.0, 40.0)),  # forwards across the 0/360 seam: nothing to correct
+    ],
+)
+def test_an_older_handset_is_finished_with_a_positive_move_so_it_lands_on_target(
+    l_stuck, start, end
+):
+    r = overshooting_rig(l_stuck=l_stuck, legacy=True)
+    goto_and_wait(r, *start)
+    goal = goto_and_wait(r, *end)
+    assert r.mount.get_altaz().separation(goal) < 1 * u.arcsec
+
+
+def test_only_a_goto_that_turns_an_axis_backwards_gets_a_second_move():
+    r = overshooting_rig(legacy=True)
+    goto_and_wait(r, 90.0, 40.0)
+    assert count(r, b"b") == 1  # clockwise and up: exact, so nothing more
+    goto_and_wait(r, 30.0, 40.0)
+    assert count(r, b"b") == 3  # counterclockwise: it overshot, then the finishing move
+
+
+def test_a_handset_that_does_not_overshoot_is_never_sent_a_second_goto():
+    r = make_synscan_rig(
+        frame_rotation=(0 * u.deg,) * 3, firmware=Version(2, 2, 0), model=1, overshoot=0.0
+    )
+    goto_and_wait(r, 90.0, 40.0)
+    goto_and_wait(r, 30.0, 20.0)
+    assert count(r, b"b") == 2
+
+
+def test_the_finishing_move_never_steps_an_axis_backwards():
+    r = overshooting_rig(legacy=True)
+    goto_and_wait(r, 90.0, 50.0)
+    goto_and_wait(r, 30.0, 50.0)  # az backwards; alt unchanged
+    last = [c for c in r.handset.commands if c[:1] == b"b"][-1]
+    alt_text = last[1:].decode().split(",")[1]
+    assert decode_angle(alt_text) >= 50.0 - 1e-3  # altitude was not asked to move down
+
+
+def test_moving_down_to_just_above_the_altitude_limit_is_refused_on_an_older_handset():
+    r = overshooting_rig(legacy=True)
+    goto_and_wait(r, 0.0, 40.0)
+    with pytest.raises(MountLimitError, match="overshoots"):
+        r.mount.slew_altaz(AltAzPosition(0 * u.deg, 7 * u.deg))
+    goal = goto_and_wait(r, 0.0, 9.0)  # 9 deg is far enough above the limit to overshoot safely
+    assert r.mount.get_altaz().separation(goal) < 1 * u.arcsec
+
+
+def test_abort_cancels_the_finishing_move():
+    r = overshooting_rig(legacy=True)
+    goto_and_wait(r, 90.0, 40.0)
+    r.mount.slew_altaz(AltAzPosition(30 * u.deg, 40 * u.deg))
+    r.clock.sleep(2)
+    r.mount.abort()
+    sent = count(r, b"b")
+    r.clock.sleep(30)
+    for _ in range(10):
+        r.mount.is_slewing()
+        r.clock.sleep(1)
+    assert count(r, b"b") == sent

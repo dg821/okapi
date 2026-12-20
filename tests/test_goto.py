@@ -166,9 +166,14 @@ def test_a_goto_with_tracking_returns_on_a_handset_whose_l_stays_busy():
     assert result.track is not None and result.track.drift.to_value(u.arcsec) < 5
 
 
-def test_a_goto_reports_the_end_position_after_the_handsets_own_final_approach():
+def test_a_goto_in_the_negative_direction_still_lands_on_an_older_handset():
     r = make_synscan_rig(
-        frame_rotation=(0 * u.deg,) * 3, l_stuck=True, overshoot=3.0, return_pause_s=6.0
+        frame_rotation=(0 * u.deg,) * 3,
+        l_stuck=True,
+        overshoot=3.0,
+        firmware=Version(2, 2, 0),
+        model=1,
     )
-    result = run_goto(r.mount, r.clock, altaz=target(r), timeout=180 * u.s)
-    assert result.error.to_value(u.arcsec) < 5
+    run_goto(r.mount, r.clock, altaz=AltAzPosition(90 * u.deg, 50 * u.deg))
+    result = run_goto(r.mount, r.clock, altaz=AltAzPosition(30 * u.deg, 30 * u.deg))
+    assert result.error.to_value(u.arcsec) < 5  # not the 3 deg the handset leaves on its own
