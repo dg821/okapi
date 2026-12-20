@@ -5,6 +5,8 @@ a byte of value 35 *is* ``#``: a latitude of 35 degrees would end the read early
 replies are read by exact length, and only ASCII replies by "up to ``#``".
 """
 
+import time
+from collections.abc import Callable
 from typing import Protocol
 
 from okapi.mount.base import MountError
@@ -52,3 +54,30 @@ class SerialTransport:
 
     def close(self) -> None:
         self._serial.close()
+
+
+class TracingTransport:
+    """Wraps a transport and reports every command and reply, with how long the reply took.
+    For bring-up on a real handset: it shows what was sent, what came back, and what never did."""
+
+    def __init__(self, inner: Transport, log: Callable[[str], None]) -> None:
+        self._inner = inner
+        self._log = log
+        self._sent_at = time.monotonic()
+
+    def write(self, data: bytes) -> None:
+        self._sent_at = time.monotonic()
+        self._log(f"  -> {data!r}")
+        self._inner.write(data)
+
+    def read_reply(self, timeout: float, length: int | None = None) -> bytes:
+        try:
+            reply = self._inner.read_reply(timeout, length)
+        except TransportTimeoutError as e:
+            self._log(f"  <- no reply after {time.monotonic() - self._sent_at:.1f} s ({e})")
+            raise
+        self._log(f"  <- {reply!r}  ({time.monotonic() - self._sent_at:.2f} s)")
+        return reply
+
+    def close(self) -> None:
+        self._inner.close()

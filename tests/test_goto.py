@@ -139,3 +139,13 @@ def test_a_handset_that_does_not_answer_the_goto_is_an_error_not_a_hang():
     r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, ignores="L")
     with pytest.raises(Exception, match="did not answer"):
         run_goto(r.mount, r.clock, altaz=target(r))
+
+
+def test_tracking_on_a_handset_that_ignores_rate_slews_fails_after_the_goto_worked():
+    from okapi.mount.base import MountError
+
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, ignores="P")
+    sky = altaz_to_radec(target(r), r.site, r.clock.now())
+    with pytest.raises(MountError, match="variable-rate"):
+        run_goto(r.mount, r.clock, radec=sky, site=r.site, track=10 * u.s)
+    assert [c for c in r.handset.commands if c[:1] == b"b"]  # it did go there

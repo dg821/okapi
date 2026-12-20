@@ -38,3 +38,14 @@ the version, and `mount-info` and `set_site` would have failed on the missing qu
   `V` for firmware below 3, and `e`; its framing no longer treats `e` as an 18-byte command.
 * If a handset ever answers `w`/`h`/`t` differently from the document, the existing read-back
   checks catch it.
+
+## Addendum: rate slews are also optional (found on the first real goto)
+
+`slew_altaz` zeroed both axis rates (`P`) before every goto, and so did `abort`, `stop_tracking`
+and `close`. A handset that does not answer `P` made the first goto wait 5.5 s per command and
+then fail before `b` was ever sent. Now the first unanswered `P` while *stopping* marks the
+handset as not taking rate slews, warns once, and later stops are no-ops (nothing of ours can be
+moving). Starting tracking on such a handset is refused with a clear message, before `T` is sent.
+A handset that answered `P` earlier and then goes silent is still an error. `--trace` on `goto`
+and `mount-info` prints every command, reply and delay (`TracingTransport`) so a stuck or ignored
+command is visible instead of silent.

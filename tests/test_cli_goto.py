@@ -110,3 +110,42 @@ def test_a_site_from_the_fallback_flags_is_sent_to_the_handset(monkeypatch):
     assert r.exit_code == 0, r.output
     assert "site: 40.0665, -75.1032 (fallback)" in r.stdout
     assert [c for c in rig.handset.commands if c[:1] == b"W"]
+
+
+def _handset_as_the_serial_port(monkeypatch):
+    """The real driver, talking to the simulated handset as if it were the port."""
+    rig = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3)
+    monkeypatch.setattr("okapi.cli.SerialTransport", lambda port: rig.handset)
+    monkeypatch.setattr("okapi.cli.SystemClock", lambda: rig.clock)
+    return rig
+
+
+def test_trace_prints_every_command_and_reply(monkeypatch):
+    rig = _handset_as_the_serial_port(monkeypatch)
+    r = run("goto", "--az", "100", "--alt", "40", "--mount-port", "x", "--yes", "--trace")
+    assert r.exit_code == 0, r.output
+    assert "-> b'Kx'" in r.stdout and "<- b'x#'" in r.stdout
+    assert "-> b'b" in r.stdout  # the goto itself
+    assert [c for c in rig.handset.commands if c[:1] == b"b"]
+
+
+def test_without_trace_the_bytes_are_not_printed(monkeypatch):
+    _handset_as_the_serial_port(monkeypatch)
+    r = run("goto", "--az", "100", "--alt", "40", "--mount-port", "x", "--yes")
+    assert r.exit_code == 0 and "-> b'" not in r.stdout
+
+
+def test_mount_info_trace(monkeypatch):
+    _handset_as_the_serial_port(monkeypatch)
+    r = run("mount-info", "x", "--trace")
+    assert r.exit_code == 0, r.output
+    assert "-> b'V'" in r.stdout
+
+
+def test_a_goto_on_a_handset_that_ignores_rate_slews_still_moves_and_warns(monkeypatch):
+    rig = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, ignores="P")
+    monkeypatch.setattr("okapi.cli.SerialTransport", lambda port: rig.handset)
+    monkeypatch.setattr("okapi.cli.SystemClock", lambda: rig.clock)
+    r = run("goto", "--az", "100", "--alt", "40", "--mount-port", "x", "--yes")
+    assert r.exit_code == 0, r.output
+    assert "arrived:" in r.stdout and "variable-rate slew command" in r.stdout

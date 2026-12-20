@@ -441,3 +441,53 @@ def test_a_negative_declination_comes_back_negative():
     r.mount.wait_until_settled(180 * u.s)
     report = r.mount.read_report()
     assert report.handset_radec is not None and report.handset_radec[1] < 0
+
+
+# -- a handset that does not answer variable-rate slews (P): goto must still work ----------------
+def p_commands(r) -> list[bytes]:
+    return [c for c in r.handset.commands if c[:1] == b"P"]
+
+
+def test_a_goto_works_on_a_handset_that_ignores_rate_slews_and_says_so_once():
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, ignores="P")
+    r.mount.slew_altaz(AltAzPosition(90 * u.deg, 40 * u.deg))
+    r.mount.wait_until_settled(180 * u.s)
+    assert r.mount.get_altaz().separation(AltAzPosition(90 * u.deg, 40 * u.deg)) < 1 * u.arcsec
+    assert any("variable-rate" in w for w in r.mount.warnings)
+    assert len(p_commands(r)) == 1  # one try, not one per axis per goto
+    r.mount.slew_altaz(AltAzPosition(120 * u.deg, 40 * u.deg))
+    r.mount.abort()
+    assert len(p_commands(r)) == 1  # and never again
+    assert sum("variable-rate" in w for w in r.mount.warnings) == 1
+
+
+def test_closing_a_mount_whose_handset_ignores_rate_slews_does_not_wait_or_fail():
+    r = make_synscan_rig(ignores="P")
+    r.mount.slew_altaz(AltAzPosition(90 * u.deg, 40 * u.deg))
+    sent_before = len(r.handset.commands)
+    r.mount.close()
+    assert [c[:1] for c in r.handset.commands[sent_before:]] == []  # nothing more to say to it
+    assert r.handset.closed
+
+
+def test_tracking_is_refused_clearly_when_the_handset_ignores_rate_slews():
+    r = make_synscan_rig(ignores="P")
+    r.mount.set_site(r.site)
+    r.mount.slew_altaz(AltAzPosition(90 * u.deg, 40 * u.deg))  # finds out it ignores P
+    with pytest.raises(MountError, match="variable-rate"):
+        r.mount.start_tracking()
+    assert b"T\x00" not in r.handset.commands  # and did not touch its tracking setting
+
+
+def test_tracking_straight_away_on_such_a_handset_fails_with_the_same_message():
+    r = make_synscan_rig(ignores="P")
+    r.mount.set_site(r.site)
+    with pytest.raises(MountError, match="variable-rate"):
+        r.mount.start_tracking()
+
+
+def test_a_handset_that_stops_answering_rate_slews_midway_is_still_an_error(rig):
+    go_to_and_track(rig, sky_target(rig))
+    rig.handset.ignores = "P"  # it answered before, so silence now is a failure, not a feature
+    with pytest.raises(MountError, match="did not answer"):
+        rig.mount.stop_tracking()

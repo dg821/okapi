@@ -207,3 +207,25 @@ def test_command_lengths_for_framing():
 def test_an_unset_handset_clock_is_a_protocol_error_not_a_crash():
     with pytest.raises(ProtocolError, match="invalid date"):
         decode_time(bytes(8) + b"#").to_utc()
+
+
+# -- the tracing wrapper -----------------------------------------------------------------------
+def test_tracing_transport_logs_commands_replies_and_silence():
+    from okapi.mount.synscan_sim import FakeHandset
+    from okapi.mount.transport import TracingTransport, TransportTimeoutError
+    from okapi.sim import make_synscan_rig
+
+    r = make_synscan_rig()
+    log: list[str] = []
+    t = TracingTransport(r.handset, log.append)
+    t.write(b"Kx")
+    assert t.read_reply(1.0, 2) == b"x#"
+    assert "b'Kx'" in log[0] and "->" in log[0]
+    assert "b'x#'" in log[1] and "<-" in log[1]
+    deaf = TracingTransport(FakeHandset(r.physical, r.clock, silent=True), log.append)
+    deaf.write(b"V")
+    with pytest.raises(TransportTimeoutError):
+        deaf.read_reply(1.0)
+    assert "no reply after" in log[-1]
+    t.close()
+    assert r.handset.closed

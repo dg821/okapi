@@ -59,6 +59,12 @@ RECOMMENDED_FIRMWARE = {3: Version(3, 38, 0), 4: Version(4, 38, 6)}  # protocol 
 SETTLE_POLL_S = 0.25
 
 
+_NO_RATE_SLEWS = (
+    "the handset did not answer the variable-rate slew command (P): goto works, but okapi "
+    "cannot drive tracking with this handset"
+)
+
+
 class NoReplyError(MountError):
     """The handset did not answer a command at all (as opposed to answering something wrong)."""
 
@@ -120,6 +126,9 @@ class SynScanMount:
         self._model = PointingModel.identity()
         self._tracking = False
         self._resume = False  # a goto is running; start tracking when it ends
+        # Does the handset answer variable-rate slews (``P``)? None until we have tried. Some
+        # older handsets do not, and then goto still works but the Pi cannot drive tracking.
+        self._rate_slews: bool | None = None
         self._target: SkyCoord | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -362,6 +371,8 @@ class SynScanMount:
         with self._lock:
             self._require_site()
             self._require_rate_firmware()
+            if self._rate_slews is False:
+                raise MountError(_NO_RATE_SLEWS)
             self._ack(b"T\x00")  # handset tracking off: we drive the axes ourselves
             self._tracking = True
             self.tracking_error = None
@@ -424,8 +435,23 @@ class SynScanMount:
             self._set_rates(az_rate.to_value(u.arcsec / u.s), alt_rate.to_value(u.arcsec / u.s))
 
     def _set_rates(self, az_arcsec_s: float, alt_arcsec_s: float) -> None:
-        self._ack(encode_rate_slew(AZ_AXIS, self._signs[AZ_AXIS] * az_arcsec_s))
-        self._ack(encode_rate_slew(ALT_AXIS, self._signs[ALT_AXIS] * alt_arcsec_s))
+        stopping = az_arcsec_s == 0.0 and alt_arcsec_s == 0.0
+        if self._rate_slews is False:
+            if stopping:
+                return  # nothing of ours is moving: this handset never took a rate command
+            raise MountError(_NO_RATE_SLEWS)
+        try:
+            self._ack(encode_rate_slew(AZ_AXIS, self._signs[AZ_AXIS] * az_arcsec_s))
+            self._ack(encode_rate_slew(ALT_AXIS, self._signs[ALT_AXIS] * alt_arcsec_s))
+        except NoReplyError:
+            if self._rate_slews:
+                raise  # it answered before: a real failure, not a missing feature
+            self._rate_slews = False
+            self._warn_once(_NO_RATE_SLEWS)
+            if not stopping:
+                raise MountError(_NO_RATE_SLEWS) from None
+        else:
+            self._rate_slews = True
 
     def _stop_rates(self) -> None:
         self._set_rates(0.0, 0.0)

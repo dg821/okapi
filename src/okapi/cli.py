@@ -26,7 +26,7 @@ from okapi.focus import FocusStep, pixel_scale, watch_focus
 from okapi.hardware import make_hardware_rig
 from okapi.mount.base import MountError
 from okapi.mount.synscan import SynScanMount
-from okapi.mount.transport import SerialTransport
+from okapi.mount.transport import SerialTransport, TracingTransport, Transport
 from okapi.orbits.fit import OrbitFitError, determine_orbit
 from okapi.orbits.simulate import geo_state
 from okapi.sensors.base import GpsError
@@ -117,10 +117,17 @@ def calibrate(
     _report(rep)
 
 
+def _open_transport(port: str, trace: bool) -> Transport:
+    """The serial port to the hand control, with every byte printed if ``trace``."""
+    serial_port = SerialTransport(port)
+    return TracingTransport(serial_port, typer.echo) if trace else serial_port
+
+
 @app.command("mount-info")
 def mount_info(
     port: str = typer.Argument("", help="Serial device of the hand control, e.g. /dev/ttyUSB0"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Talk to a simulated hand control."),
+    trace: bool = typer.Option(False, "--trace", help="Print every command and reply."),
 ) -> None:
     """Read-only first contact with the hand control: version, model, position, location, time.
 
@@ -133,7 +140,7 @@ def mount_info(
         if dry_run:
             mount = make_synscan_rig().mount
         else:
-            mount = SynScanMount(SerialTransport(port), SystemClock())
+            mount = SynScanMount(_open_transport(port, trace), SystemClock())
         report = mount.read_report()
     except (MountError, OSError) as e:  # OSError covers a missing or busy serial port
         typer.echo(f"could not talk to the hand control: {e}", err=True)
@@ -240,6 +247,7 @@ def goto(
     timeout: float = typer.Option(180.0, help="Give up and cancel the slew after this many s"),
     yes: bool = typer.Option(False, "--yes", help="Do not ask before moving."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Use a simulated mount."),
+    trace: bool = typer.Option(False, "--trace", help="Print every command and reply."),
 ) -> None:
     """Slew the mount to one position and read back where it ended up.
 
@@ -266,7 +274,7 @@ def goto(
         raise typer.Exit(code=2)
     if opened is None:
         try:
-            opened = SynScanMount(SerialTransport(mount_port), clock)
+            opened = SynScanMount(_open_transport(mount_port, trace), clock)
         except (MountError, OSError) as e:
             typer.echo(f"could not talk to the hand control: {e}", err=True)
             raise typer.Exit(code=1) from e
