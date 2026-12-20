@@ -7,12 +7,13 @@ configurable so tests can exercise both possibilities (see ``tracking_when_unali
 """
 
 import contextlib
+import math
 
 import astropy.units as u
 from astropy.time import Time, TimeDelta
 
 from okapi.clock import Clock
-from okapi.coords import AltAzPosition, site_from_geodetic
+from okapi.coords import AltAzPosition, site_from_geodetic, wrap180
 from okapi.mount.base import MountError
 from okapi.mount.fake import FakeMount
 from okapi.mount.synscan_protocol import (
@@ -47,6 +48,8 @@ class FakeHandset:
         silent: bool = False,
         ignores: str = "",
         l_stuck: bool = False,
+        overshoot: float = 0.0,
+        return_pause_s: float = 0.0,
     ) -> None:
         self.mount = mount
         self._clock = clock
@@ -57,6 +60,12 @@ class FakeHandset:
         self.silent = silent  # never answers: for timeout tests
         self.ignores = ignores  # command letters this handset never answers (e.g. "wht")
         self.l_stuck = l_stuck  # L answers "goto in progress" forever, as the real handset does
+        # a goto runs ``overshoot`` deg past the target in azimuth, waits ``return_pause_s`` and
+        # then comes back, as the real handset appears to (an anti-backlash final approach)
+        self.overshoot = overshoot
+        self.return_pause_s = return_pause_s
+        self._return_to: AltAzPosition | None = None
+        self._return_at: float | None = None
         self.tracking_mode = 0
         self.commands: list[bytes] = []  # everything received, for assertions
         self._in = bytearray()
@@ -100,6 +109,7 @@ class FakeHandset:
     # -- command handling --------------------------------------------------------------------
     def _handle(self, cmd: bytes) -> bytes:
         letter = chr(cmd[0])
+        self._finish_the_approach()
         if letter in self.ignores:
             return b""
         if letter == "K":
@@ -162,8 +172,27 @@ class FakeHandset:
         with contextlib.suppress(UnicodeDecodeError, ValueError, ProtocolError, MountError):
             first, second = cmd[1:].decode("ascii").split(",")
             az, alt = decode_angle(first), signed(decode_angle(second))
-            self.mount.slew_altaz(AltAzPosition(az * u.deg, alt * u.deg))
+            goal = AltAzPosition(az * u.deg, alt * u.deg)
+            self._return_to, self._return_at = None, None
+            if self.overshoot:
+                travel = wrap180(goal.az - self.mount.get_altaz().az).to_value(u.deg)
+                past = goal.az + math.copysign(self.overshoot, travel) * u.deg
+                self.mount.slew_altaz(AltAzPosition(past, goal.alt))
+                self._return_to = goal
+            else:
+                self.mount.slew_altaz(goal)
         return b"#"
+
+    def _finish_the_approach(self) -> None:
+        """After overshooting, wait ``return_pause_s`` with the tube still, then go back."""
+        if self._return_to is None or self.mount.is_slewing():
+            return
+        now = self._clock.monotonic()
+        if self._return_at is None:
+            self._return_at = now + self.return_pause_s
+        elif now >= self._return_at:
+            goal, self._return_to, self._return_at = self._return_to, None, None
+            self.mount.slew_altaz(goal)
 
     def _set_tracking(self, mode: int) -> bytes:
         self.tracking_mode = mode

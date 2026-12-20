@@ -61,3 +61,18 @@ still for 3 s. A handset whose `L` does go back to 0 is never second-guessed. Th
 handset is about 3 s after every goto; a goto that stalls far from its target also ends after 3 s
 and the caller sees the large error. The same trace showed the handset acknowledging the
 rate-zero `P` commands and `M`.
+
+### Refinement: still is not the same as arrived (found on the third real goto)
+
+A goto from az 90 to az 0 ended at az 357.003: the tube ran 3 deg past the target (the goto
+towards increasing azimuth, 0 to 90, landed within 31 arcsec). Minutes later `mount-info` still
+read 357.0031, so the handset was not pausing before a final approach: it stopped there, and why
+is open (a seam at 0/360, a decreasing-azimuth effect, or a limit; step A2b of the README's bring-up
+checklist has the moves that tell them apart). The guess that it would come back was wrong.
+
+What the change does regardless: being still ends a goto only when the tube is also within
+`NEAR_TARGET` (0.05 deg) of the target. A tube that is still elsewhere gets `STALL_TIME_S` (20 s)
+to move again and is then given up on with a warning that says how far short it stopped, so a
+stall is reported as a stall and not as an arrival. The simulated handset can overshoot, pause
+and return (`overshoot`, `return_pause_s`) to test that waiting; the real one has not been seen
+doing it.

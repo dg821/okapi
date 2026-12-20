@@ -164,3 +164,11 @@ def test_a_goto_with_tracking_returns_on_a_handset_whose_l_stays_busy():
     sky = altaz_to_radec(target(r), r.site, r.clock.now())
     result = run_goto(r.mount, r.clock, radec=sky, site=r.site, track=20 * u.s)
     assert result.track is not None and result.track.drift.to_value(u.arcsec) < 5
+
+
+def test_a_goto_reports_the_end_position_after_the_handsets_own_final_approach():
+    r = make_synscan_rig(
+        frame_rotation=(0 * u.deg,) * 3, l_stuck=True, overshoot=3.0, return_pause_s=6.0
+    )
+    result = run_goto(r.mount, r.clock, altaz=target(r), timeout=180 * u.s)
+    assert result.error.to_value(u.arcsec) < 5

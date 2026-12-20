@@ -58,9 +58,13 @@ MIN_RATE_FIRMWARE = {3: Version(3, 3, 0), 4: Version(4, 1, 1)}  # variable-rate 
 RECOMMENDED_FIRMWARE = {3: Version(3, 38, 0), 4: Version(4, 38, 6)}  # protocol v3.3 baseline
 SETTLE_POLL_S = 0.25
 # Some handsets keep answering "goto in progress" (L=1) after the tube has stopped. A goto is
-# then judged finished when the tube has not moved for this long.
+# then judged finished when the tube has not moved for STILL_TIME_S and is at its target. A tube
+# that is still but not at its target may be pausing (the real handset overshoots, then comes
+# back), so it gets STALL_TIME_S to move again before the goto is given up on.
 STILL_ANGLE = 0.003 * u.deg
 STILL_TIME_S = 3.0
+NEAR_TARGET = 0.05 * u.deg
+STALL_TIME_S = 20.0
 
 
 _NO_RATE_SLEWS = (
@@ -337,30 +341,48 @@ class SynScanMount:
             raise ProtocolError(f"bad goto-in-progress reply {reply!r}")
         return reply == b"1#"
 
-    def _still_long_enough(self) -> bool:
-        """True once the tube has not moved for ``STILL_TIME_S`` (every goto starts the count
-        again)."""
+    def _still_seconds(self) -> tuple[AltAzPosition, float]:
+        """The position, and how long the tube has not moved (0 if it moved since the last look;
+        every goto starts the count again)."""
         pos = self.get_altaz()
         now = self._clock.monotonic()
         if self._still_pos is None or pos.separation(self._still_pos) > STILL_ANGLE:
             self._still_pos, self._still_since = pos, now
+            return pos, 0.0
+        return pos, now - self._still_since
+
+    def _goto_over(self) -> bool:
+        """Judge from the position alone: still for ``STILL_TIME_S`` at the target, or still for
+        ``STALL_TIME_S`` anywhere (it has stalled, and the caller will see how far it is)."""
+        pos, still = self._still_seconds()
+        if still < STILL_TIME_S:
             return False
-        return now - self._still_since >= STILL_TIME_S
+        target = self._goto_target
+        if target is None or pos.separation(target) <= NEAR_TARGET:
+            return True
+        if still < STALL_TIME_S:
+            return False  # not there yet: it may be pausing before a final approach
+        self._warn_once(
+            f"the tube stopped {pos.separation(target).to_value(u.deg):.1f} deg from its goto "
+            f"target and did not move for {STALL_TIME_S:.0f} s: gave up waiting for it"
+        )
+        return True
 
     def _slew_in_progress(self) -> bool:
         """Is a goto running? The handset's ``L`` says so, unless it has shown that it keeps
         saying "yes" after the tube has stopped (seen on the real 2.x handset); from then on the
-        answer comes from the position: still for ``STILL_TIME_S`` means the goto is over."""
+        answer comes from the position (``_goto_over``)."""
         if not self._l_unreliable:
             if not self._goto_flag():
                 self._still_pos = None
                 return False
-            if not self._still_long_enough():
+            if not self._goto_over():
                 return True
             self._l_unreliable = True
             self._warn_once(
                 "the handset kept answering 'goto in progress' after the tube stopped, so a goto "
-                f"is judged finished when the tube has been still for {STILL_TIME_S:.0f} s"
+                f"is judged finished when the tube has been still for {STILL_TIME_S:.0f} s "
+                "at its target"
             )
             with contextlib.suppress(MountError):
                 self._ack(b"M")  # in case that clears its flag; harmless on a stopped tube
@@ -368,7 +390,7 @@ class SynScanMount:
             return False
         if self._goto_target is None:
             return False
-        if self._still_long_enough():
+        if self._goto_over():
             self._goto_target = None
             return False
         return True

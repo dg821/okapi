@@ -567,3 +567,30 @@ def test_abort_forgets_the_goto():
     here = r.mount.get_altaz()
     r.clock.sleep(10)
     assert r.mount.get_altaz().separation(here) < 1 * u.arcsec
+
+
+# -- a handset that overshoots, pauses and comes back (seen going from az 90 to az 0) -------------
+def overshooting_rig(pause_s: float):
+    r = make_synscan_rig(
+        frame_rotation=(0 * u.deg,) * 3, l_stuck=True, overshoot=3.0, return_pause_s=pause_s
+    )
+    r.mount.set_site(r.site)
+    return r
+
+
+def test_a_pause_before_the_final_approach_is_waited_out_not_taken_for_arrival():
+    r = overshooting_rig(pause_s=6.0)  # longer than the 3 s of stillness that ends a goto at target
+    for az in (90.0, 0.0):  # one in each direction: the overshoot is on the far side each time
+        goal = AltAzPosition(az * u.deg, 40 * u.deg)
+        r.mount.slew_altaz(goal)
+        r.mount.wait_until_settled(180 * u.s)
+        assert r.mount.get_altaz().separation(goal) < 1 * u.arcsec
+
+
+def test_a_tube_that_stays_away_from_the_target_is_given_up_on_with_a_warning():
+    r = overshooting_rig(pause_s=60.0)  # it never comes back within the time we are willing to wait
+    goal = AltAzPosition(90 * u.deg, 40 * u.deg)
+    r.mount.slew_altaz(goal)
+    r.mount.wait_until_settled(180 * u.s)
+    assert r.mount.get_altaz().separation(goal) > 2 * u.deg
+    assert any("gave up waiting" in w for w in r.mount.warnings)
