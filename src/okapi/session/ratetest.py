@@ -48,21 +48,31 @@ def measure_axis(
     rate: float,
     seconds: float,
     say: Callable[[str], None] = lambda line: None,
+    resend: float = 0.0,
 ) -> AxisRateResult:
     """Turn one axis at ``rate`` arcsec/s (signed) for ``seconds`` and measure it. The axes are
-    stopped again whatever happens."""
+    stopped again whatever happens. With ``resend`` the same rate is sent again that often, as
+    tracking does: if the handset loses motion each time it is told, the result drops."""
     start = mount.get_altaz()
     times: list[float] = []
     offsets: list[float] = []
     began = clock.monotonic()
     zero, rate_q = 0.0 * u.arcsec / u.s, rate * u.arcsec / u.s
     try:
-        if axis == "az":
-            mount.set_axis_rates(rate_q, zero)
-        else:
-            mount.set_axis_rates(zero, rate_q)
+
+        def send() -> None:
+            if axis == "az":
+                mount.set_axis_rates(rate_q, zero)
+            else:
+                mount.set_axis_rates(zero, rate_q)
+
+        send()
+        last_sent = clock.monotonic()
         while clock.monotonic() - began < seconds:
             clock.sleep(SAMPLE_S)
+            if resend > 0 and clock.monotonic() - last_sent >= resend:
+                send()
+                last_sent = clock.monotonic()
             now = mount.get_altaz()
             if axis == "az":
                 off = wrap180(now.az - start.az).to_value(u.arcsec)
@@ -79,9 +89,10 @@ def measure_axis(
     slope, intercept = np.polyfit(t[keep], y[keep], 1)
     lag = float(-intercept / slope) if abs(slope) > 1e-9 else float("nan")
     lag = 0.0 if abs(lag) < 0.05 else lag  # not "-0.0"
+    again = f", re-sent every {resend:g} s" if resend > 0 else ""
     say(
         f"  {axis:3s} {rate:+6.1f} arcsec/s commanded -> {slope:+6.1f} measured "
-        f"({slope / rate * 100:4.0f} %), starts {lag:+.1f} s late, moved {y[-1]:+.0f} arcsec"
+        f"({slope / rate * 100:4.0f} %), starts {lag:+.1f} s late, moved {y[-1]:+.0f} arcsec{again}"
     )
     return AxisRateResult(axis, rate, float(slope), lag, float(y[-1]))
 
@@ -93,10 +104,13 @@ def run_ratetest(
     rate: float = 30.0,
     seconds: float = 6.0,
     say: Callable[[str], None] = lambda line: None,
+    resend: float = 0.0,
 ) -> list[AxisRateResult]:
     """Each axis, both ways. Returns the four results in the order az+, az-, alt+, alt-."""
     if not 0 < rate <= MAX_RATE:
         raise RateTestError(f"rate must be between 0 and {MAX_RATE:.0f} arcsec/s")
+    if resend < 0:
+        raise RateTestError("resend must be 0 (never) or the seconds between re-sends")
     if not 2 * SETTLE_S <= seconds <= MAX_SECONDS:
         raise RateTestError(f"seconds must be between {2 * SETTLE_S:.0f} and {MAX_SECONDS:.0f}")
     alt = mount.get_altaz().alt.to_value(u.deg)
@@ -108,6 +122,6 @@ def run_ratetest(
     results = []
     for axis in ("az", "alt"):
         for sign in (1.0, -1.0):
-            results.append(measure_axis(mount, clock, axis, sign * rate, seconds, say))
+            results.append(measure_axis(mount, clock, axis, sign * rate, seconds, say, resend))
             clock.sleep(1.0)  # let it come to rest between runs
     return results

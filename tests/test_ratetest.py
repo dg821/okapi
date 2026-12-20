@@ -112,3 +112,21 @@ def test_the_cli_runs_against_the_handset_with_yes(monkeypatch):
     result = CliRunner().invoke(app, ["ratetest", "--mount-port", "x", "--yes"])
     assert result.exit_code == 0, result.output
     assert "applies 50 %" in result.stdout
+
+
+def test_resending_the_rate_sends_it_again_and_still_measures_it():
+    r = rig()
+    before = len([c for c in r.handset.commands if c[:1] == b"P"])
+    results = run_ratetest(r.mount, r.clock, rate=15.0, seconds=8.0, resend=1.5)
+    sent = len([c for c in r.handset.commands if c[:1] == b"P"]) - before
+    plain = rig()
+    base = len([c for c in plain.handset.commands if c[:1] == b"P"])
+    run_ratetest(plain.mount, plain.clock, rate=15.0, seconds=8.0)
+    assert sent > len([c for c in plain.handset.commands if c[:1] == b"P"]) - base
+    assert all(x.ratio == pytest.approx(1.0, abs=0.05) for x in results)
+
+
+def test_a_negative_resend_is_refused():
+    r = rig()
+    with pytest.raises(RateTestError, match="resend"):
+        run_ratetest(r.mount, r.clock, resend=-1.0)

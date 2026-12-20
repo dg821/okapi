@@ -355,6 +355,9 @@ def ratetest(
     mount_port: str = typer.Option("", help="Hand control serial device, e.g. /dev/ttyUSB0"),
     rate: float = typer.Option(30.0, help="Commanded rate, arcsec per second (sidereal is 15)"),
     seconds: float = typer.Option(6.0, help="How long to turn each axis, seconds"),
+    resend: float = typer.Option(
+        0.0, help="Send the same rate again this often, seconds (tracking does, every 1.4 s)"
+    ),
     yes: bool = typer.Option(False, "--yes", help="Do not ask before moving."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Use a simulated mount."),
     trace: bool = typer.Option(False, "--trace", help="Print every command and reply."),
@@ -387,7 +390,9 @@ def ratetest(
         if not (yes or dry_run) and not typer.confirm("Turn the axes now?"):
             typer.echo("not confirmed: the mount did not move", err=True)
             raise typer.Exit(code=1)
-        results = run_ratetest(mount, clock, rate=rate, seconds=seconds, say=typer.echo)
+        results = run_ratetest(
+            mount, clock, rate=rate, seconds=seconds, say=typer.echo, resend=resend
+        )
     except (RateTestError, MountError, OSError) as e:
         typer.echo(f"rate test failed: {e}", err=True)
         raise typer.Exit(code=1) from e
