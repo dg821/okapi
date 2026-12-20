@@ -135,6 +135,12 @@ Nothing here needs you to look at the sky. Keep the tube's path clear, and do th
   to apply less rate than it is told, or late. The run now prints the worst and rms drift.
   Pass: worst drift a few arcseconds, and no steady climb. Run `--track 120` to see whether it
   levels off.
+  Second result (120 s): the drift stayed near 20 arcsec with bursts to 94 and 115 arcsec that fell
+  back (worst 173, rms 52), not a steady climb. The rate test showed the handset turns at 100 %
+  of the commanded rate both ways, so the loop was the problem: it assumed each rate lasted 1 s
+  but a step takes about 1.5 s on this handset. It now uses the measured cycle time and takes 60 %
+  of the position error per step. Rerun with `--track 120 --track-log a6.csv` and paste the
+  summary line; the CSV has the drift and the rates set at every step.
 - [ ] **A7. How does the handset answer rate commands?**
   `uv run okapi ratetest --mount-port /dev/ttyUSB0 --trace`  (asks first; moves a few arcminutes)
   It turns each axis both ways at 30 arcsec/s for 6 s with no feedback and reports the speed it

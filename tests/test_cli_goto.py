@@ -149,3 +149,15 @@ def test_a_goto_on_a_handset_that_ignores_rate_slews_still_moves_and_warns(monke
     r = run("goto", "--az", "100", "--alt", "40", "--mount-port", "x", "--yes")
     assert r.exit_code == 0, r.output
     assert "arrived:" in r.stdout and "variable-rate slew command" in r.stdout
+
+
+def test_track_log_writes_every_step(tmp_path):
+    log = tmp_path / "t.csv"
+    r = run(
+        "goto", "--az", "100", "--alt", "40", "--track", "10", "--dry-run", "--track-log", str(log)
+    )
+    assert r.exit_code == 0, r.output
+    lines = log.read_text().splitlines()
+    assert lines[0] == "seconds,drift_arcsec,az_rate_arcsec_s,alt_rate_arcsec_s"
+    assert len(lines) >= 10 and len(lines[1].split(",")) == 4
+    assert f"wrote {len(lines) - 1} tracking steps" in r.stdout

@@ -46,6 +46,7 @@ class TrackReport:
     worst: u.Quantity  # the largest drift seen at any step
     rms: u.Quantity
     samples: tuple[tuple[float, float], ...] = ()  # (seconds into the run, drift in arcsec)
+    rates: tuple[tuple[float, float], ...] = ()  # the az, alt rate set at each step, arcsec/s
 
 
 @dataclass(frozen=True)
@@ -142,11 +143,13 @@ def _hold(
         first = mount.get_radec()
         began = last_report = clock.monotonic()
         samples: list[tuple[float, float]] = []
+        rates: list[tuple[float, float]] = []
         while clock.monotonic() - began < total:
             clock.sleep(TRACK_STEP_S)
             mount.track_step()
             drift = float(mount.get_radec().separation(first).to_value(u.arcsec))
             samples.append((clock.monotonic() - began, drift))
+            rates.append(mount.last_rates or (0.0, 0.0))
             if clock.monotonic() - last_report >= TRACK_REPORT_EVERY_S:
                 last_report = clock.monotonic()
                 say(f"  tracking {samples[-1][0]:5.0f} s: drifted {drift:.1f} arcsec")
@@ -158,6 +161,7 @@ def _hold(
             float(drifts.max()) * u.arcsec,
             float(np.sqrt(np.mean(drifts**2))) * u.arcsec,
             tuple(samples),
+            tuple(rates),
         )
     finally:
         mount.stop_tracking()

@@ -61,6 +61,7 @@ SETTLE_POLL_S = 0.25
 # then judged finished when the tube has not moved for STILL_TIME_S and is at its target. A tube
 # that is still but not at its target may be pausing (the real handset overshoots, then comes
 # back), so it gets STALL_TIME_S to move again before the goto is given up on.
+TRACK_GAIN = 0.6  # the share of the position error taken out per step (1 would close it at once)
 STILL_ANGLE = 0.003 * u.deg
 STILL_TIME_S = 3.0
 NEAR_TARGET = 0.05 * u.deg
@@ -132,6 +133,8 @@ class SynScanMount:
         self._clock = clock
         self._rate = assumed_slew_rate
         self._period = track_period
+        self._last_step: float | None = None
+        self.last_rates: tuple[float, float] | None = None  # arcsec/s az, alt: the last step
         self._background = background_tracking
         self._signs = {AZ_AXIS: az_rate_sign, ALT_AXIS: alt_rate_sign}
         self._lock = threading.RLock()
@@ -514,6 +517,7 @@ class SynScanMount:
                 raise MountError(_NO_RATE_SLEWS)
             self._ack(b"T\x00")  # handset tracking off: we drive the axes ourselves
             self._tracking = True
+            self._last_step = None
             self.tracking_error = None
             if self._slew_in_progress():
                 self._resume = True
@@ -561,17 +565,30 @@ class SynScanMount:
                     f"tracking lost: {measured.separation(aim_now):.2f} from where the target "
                     "should be (axis sign backwards? motor stuck?). Motors stopped."
                 )
-            period = self._period
+            # The rate set now lasts until the next step, which is a whole cycle away: the sleep
+            # plus the time these exchanges take (about 1.5 s on the older handset). Aim for the
+            # target's place then, and take only part of the gap per step so a slow cycle cannot
+            # make it overshoot and swing.
+            seen = self._clock.monotonic()
+            cycle = self._period if self._last_step is None else (seen - self._last_step) * u.s
+            self._last_step = seen
+            period = min(max(cycle, self._period), 3 * self._period)
             aim = self._model.to_reported(radec_to_altaz(self._target, site, now + period))
-            az_rate = wrap180(aim.az - measured.az) / period
-            alt_rate = (aim.alt - measured.alt) / period
+            sky_az = wrap180(aim.az - aim_now.az) / period  # the target's own motion
+            sky_alt = (aim.alt - aim_now.alt) / period
+            az_rate = sky_az + TRACK_GAIN * wrap180(aim_now.az - measured.az) / period
+            alt_rate = sky_alt + TRACK_GAIN * (aim_now.alt - measured.alt) / period
             if max(abs(az_rate), abs(alt_rate)) > MAX_TRACK_RATE:
                 self._tracking = False
                 self._stop_rates()
                 raise MountError(
                     "tracking rate too high (target near the zenith?). Motors stopped."
                 )
-            self._set_rates(az_rate.to_value(u.arcsec / u.s), alt_rate.to_value(u.arcsec / u.s))
+            self.last_rates = (
+                float(az_rate.to_value(u.arcsec / u.s)),
+                float(alt_rate.to_value(u.arcsec / u.s)),
+            )
+            self._set_rates(*self.last_rates)
 
     def set_axis_rates(self, az: u.Quantity, alt: u.Quantity) -> None:
         """Turn the axes at constant signed rates until changed (``stop_axes`` ends it). For

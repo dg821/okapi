@@ -267,6 +267,9 @@ def goto(
     yes: bool = typer.Option(False, "--yes", help="Do not ask before moving."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Use a simulated mount."),
     trace: bool = typer.Option(False, "--trace", help="Print every command and reply."),
+    track_log: str = typer.Option(
+        "", help="With --track: write each step (time, drift, rates) here"
+    ),
 ) -> None:
     """Slew the mount to one position and read back where it ended up.
 
@@ -333,6 +336,12 @@ def goto(
             typer.echo(f"warning: {w}")
     if result.track is not None:
         t = result.track
+        if track_log:
+            lines = ["seconds,drift_arcsec,az_rate_arcsec_s,alt_rate_arcsec_s"]
+            for (sec, d), (ra_, dr_) in zip(t.samples, t.rates, strict=False):
+                lines.append(f"{sec:.2f},{d:.1f},{ra_:.2f},{dr_:.2f}")
+            Path(track_log).write_text("\n".join(lines) + "\n")
+            typer.echo(f"wrote {len(t.samples)} tracking steps to {track_log}")
         typer.echo(
             f"tracked {t.seconds:.0f} s: the mount's RA/Dec ended {t.drift.to_value(u.arcsec):.1f} "
             f"arcsec from where it began (worst {t.worst.to_value(u.arcsec):.1f}, rms "

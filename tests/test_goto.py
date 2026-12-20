@@ -186,3 +186,28 @@ def test_the_tracking_report_has_the_worst_and_rms_drift_and_every_sample(rig):
     assert t is not None and len(t.samples) == t.steps >= 19
     assert t.worst >= t.drift and t.worst >= t.rms
     assert t.worst.to_value(u.arcsec) == pytest.approx(max(d for _, d in t.samples))
+
+
+def test_tracking_stays_close_when_each_step_takes_longer_than_the_period(rig):
+    """The older handset's exchanges make a step about 1.5 s, not the 1 s the loop sleeps."""
+    sky = altaz_to_radec(target(rig), rig.site, rig.clock.now())
+    real_step = rig.mount.track_step
+
+    def slow_step() -> None:
+        real_step()
+        rig.clock.sleep(0.5)  # the reads and rate commands that take the time on the real mount
+
+    rig.mount.track_step = slow_step  # type: ignore[method-assign]
+    t = run_goto(rig.mount, rig.clock, radec=sky, site=rig.site, track=60 * u.s).track
+    assert t is not None
+    assert t.worst.to_value(u.arcsec) < 15
+    assert len(t.rates) == len(t.samples)
+    assert all(abs(a) < 30 and abs(b) < 30 for a, b in t.rates)  # near the sky rate, no swinging
+
+
+def test_the_commanded_rate_follows_the_target_not_a_multiple_of_it(rig):
+    sky = altaz_to_radec(target(rig, 270.0, 40.0), rig.site, rig.clock.now())
+    t = run_goto(rig.mount, rig.clock, radec=sky, site=rig.site, track=30 * u.s).track
+    assert t is not None
+    az = [a for a, _ in t.rates[5:]]
+    assert 5 < sum(az) / len(az) < 15  # about 9.7 arcsec/s at this place in the sky
