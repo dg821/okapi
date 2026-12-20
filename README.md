@@ -27,6 +27,7 @@ A night, end to end (simulated here; drop `--dry-run` and add the ports on the r
     uv run okapi orbit data/demo/raw/*/*/*/*.obs.json --lat 40 --lon -105
 
 See PROJECT_PLAN.md for the plan-file format and what is still unverified on hardware.
+To bring the mount up step by step, follow the [mount bring-up checklist](#mount-bring-up-checklist) below.
 
 Before the first night: `docs/pi-setup.md`, then `uv run okapi doctor --mount-port ... --gps-port ...`
 checks every part of the rig. `okapi timing` measures the shutter delay from a known satellite.
@@ -54,3 +55,97 @@ frame after another; turn the focuser until it is at its smallest, Ctrl-C to sto
 
 Camera-only checks: `okapi snap` (take and inspect one frame) and `okapi solve FILE` (plate-solve a RAW
 file) work without the telescope; see docs/pi-setup.md.
+
+
+## Mount bring-up checklist
+
+The order to try the real mount in, split by what each test needs. Tick a box when it passes.
+The ports are the ones on our Pi: `/dev/ttyUSB0` is the hand control and `/dev/ttyACM0` is the
+GPS; use `ls -l /dev/serial/by-id/` if yours differ. Our handset is an older (2.x) one, so it
+ignores some commands (ADR 0009), and positions are in the handset's own frame until the mount
+has been aligned against stars (ADR 0010). Add `--trace` to `goto` and `mount-info` whenever
+something is odd: it prints every command, every reply and how long the reply took, and a command
+the handset ignores shows as `no reply after 5.5 s`.
+
+Before every session:
+- Pull the code on the Pi: `git pull && uv sync --extra raw`.
+- Run everything in `tmux` (`tmux new -s scope`; detach with Ctrl-B then D; `tmux attach -t scope`).
+  A dropped SSH session would otherwise kill a command abruptly, and the handset has no timer to
+  stop the motors if the Pi stops talking to it.
+- Power up with the tube **level and pointing true north** (aim at Polaris, then lower the tube to
+  horizontal without turning the base). The handset calls that Az 0, Alt 0, and the first thing it
+  does is zero there. Then enter the site and time on the keypad and stop before its star alignment.
+- Keep a hand near the power switch for anything that moves the mount.
+
+### Done so far
+- [x] Serial link and handshake (`mount-info`): firmware 2.2, position reads work
+- [x] Preflight (`doctor --skip-camera`): GPS fix, clock within 0.03 s of GPS, ASTAP installed
+- [x] Handset site set on the keypad (its Dec matches the latitude)
+- [x] First goto (`--az 0 --alt 40`): the tube went up to near Polaris
+
+### A. Indoors: only the numbers the Pi prints
+Nothing here needs you to look at the sky. Keep the tube's path clear, and do these in order.
+
+- [ ] **A1. Does a goto return?** (the first goto never gave the prompt back)
+  `uv run okapi goto --mount-port /dev/ttyUSB0 --az 0 --alt 20 --timeout 60 --trace`
+  Pass: it ends by itself with `arrived:` and an error of a few arcseconds. If it runs to the
+  timeout, paste the trace: the `L` replies during and after the slew show why.
+- [ ] **A2. Repeatability**
+  Go to `--az 0 --alt 40`, then `--az 90 --alt 40`, then `--az 0 --alt 40` again.
+  Pass: every reported error is a few arcseconds, and the last position matches the first.
+- [ ] **A3. Abort**
+  Start `--az 180 --alt 40`, press Ctrl-C partway, then run `uv run okapi mount-info /dev/ttyUSB0`
+  twice a few seconds apart. Pass: the trace shows the stop command (`M`) answered, and the two
+  positions are the same.
+- [ ] **A4. Site and time from the Pi**
+  `uv run okapi goto --mount-port /dev/ttyUSB0 --gps-port /dev/ttyACM0 --az 0 --alt 40 --trace`
+  Pass: the trace shows `W` and `H` answered with `#`. A clean "did not answer" warning is also a
+  result: it means the handset keeps what you typed on its keypad, which is fine.
+- [ ] **A5. Handset clock and longitude**
+  ```
+  uv run okapi mount-info /dev/ttyUSB0 | grep "ra/dec"
+  uv run python -c "from astropy.time import Time; import astropy.units as u; t=Time.now(); print(round((t.sidereal_time('apparent', -75.1031*u.deg).deg + 180) % 360, 2))"
+  ```
+  Do this one first, right after power-up and before any goto: the formula assumes the tube is
+  still at Az 0, Alt 0. Run the two lines back to back. Pass: the two RA values agree
+  within about 0.5 deg. A 1 deg difference is about 4 minutes of clock error or 1 deg of longitude.
+- [ ] **A6. Rate slews and tracking: the one that decides whether Pi-driven tracking can work**
+  `uv run okapi goto --mount-port /dev/ttyUSB0 --gps-port /dev/ttyACM0 --az 0 --alt 40 --track 30 --trace`
+  Pass: `T` and `P` are answered, and `tracked 30 s: ... drifted` is a few arcseconds. If the
+  handset ignores `P`, you get `the handset did not answer the variable-rate slew command`:
+  okapi cannot drive tracking with it. Then the choices are a handset firmware update or another
+  way to track; say so before going further.
+
+### B. Outdoors, by eye (no camera)
+Any clear night. These check what the Pi cannot see.
+
+- [ ] **B1. Azimuth direction.** `goto ... --az 90 --alt 40`: the tube swings clockwise seen from
+  above, to the east. Wrong way: stop and say so.
+- [ ] **B2. Polaris.** `goto ... --az 0 --alt 40`: Polaris in the finder or a low-power eyepiece. If
+  it is off, note how far and which way: that is the power-up pose error.
+- [ ] **B3. A real RA/Dec goto.** With `--gps-port` (the site is needed):
+  `goto ... --ra 5h16m41s --dec 45d59m53s` (Capella) and
+  `goto ... --ra 5h14m32s --dec -8d12m06s` (Rigel). Run each twice: the second slew starts close,
+  so it removes the arrival-time guess. A constant offset in the same direction on both is a frame
+  error that the pointing model removes later; offsets that change with direction are not.
+- [ ] **B4. Tracking by eye** (only if A6 passed). Center a star at high power, then
+  `goto ... --track 60`. Does it stay in the field, compared with doing nothing (a 48x field is
+  left in about 2 minutes)?
+
+### C. Outdoors, with the camera and a plate solve
+Needs the camera working. This is the stage the rest of okapi depends on.
+
+- [ ] **C1. First frames.** `okapi snap --exposure 3 --iso 1600`, focus with `okapi focus`
+  (`--exposure 1 --iso 3200`), then `okapi solve FILE` on a frame from the scope. Pass: a solution
+  in seconds, with a pixel scale near 1.5 arcsec per binned pixel.
+- [ ] **C2. Calibrate.** `okapi calibrate --mount-port /dev/ttyUSB0 --gps-port /dev/ttyACM0
+  --fallback-lat 40.0665 --fallback-lon -75.1032`. It aligns on two stars, fits the pointing
+  model and checks against a third. Pass: a model RMS and a verification error of an arcminute or
+  better. This is the first real measure of pointing accuracy.
+- [ ] **C3. Accuracy and tracking on the sky.** Repeat A2 and B3 after calibration: with the model,
+  the position error should now be small in both frames. Then solve frames a few minutes apart
+  while tracking and measure the drift in arcseconds.
+- [ ] **C4. The real work.** A short `okapi scan`, then `okapi night` on a plan, then
+  `okapi orbit` on what it wrote.
+
+A6 gates tracking, which C3 and C4 lean on. Everything else can be done in either order.
