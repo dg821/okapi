@@ -149,3 +149,18 @@ def test_tracking_on_a_handset_that_ignores_rate_slews_fails_after_the_goto_work
     with pytest.raises(MountError, match="variable-rate"):
         run_goto(r.mount, r.clock, radec=sky, site=r.site, track=10 * u.s)
     assert [c for c in r.handset.commands if c[:1] == b"b"]  # it did go there
+
+
+# -- a handset whose L never says the goto has ended ---------------------------------------------
+def test_a_goto_returns_on_a_handset_whose_l_stays_busy():
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, l_stuck=True)
+    result = run_goto(r.mount, r.clock, altaz=target(r), timeout=120 * u.s)
+    assert result.error.to_value(u.arcsec) < 5
+    assert any("kept answering" in w for w in r.mount.warnings)
+
+
+def test_a_goto_with_tracking_returns_on_a_handset_whose_l_stays_busy():
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, l_stuck=True)
+    sky = altaz_to_radec(target(r), r.site, r.clock.now())
+    result = run_goto(r.mount, r.clock, radec=sky, site=r.site, track=20 * u.s)
+    assert result.track is not None and result.track.drift.to_value(u.arcsec) < 5

@@ -46,6 +46,7 @@ class FakeHandset:
         tracking_when_unaligned: bool = False,
         silent: bool = False,
         ignores: str = "",
+        l_stuck: bool = False,
     ) -> None:
         self.mount = mount
         self._clock = clock
@@ -55,6 +56,7 @@ class FakeHandset:
         self.tracking_when_unaligned = tracking_when_unaligned
         self.silent = silent  # never answers: for timeout tests
         self.ignores = ignores  # command letters this handset never answers (e.g. "wht")
+        self.l_stuck = l_stuck  # L answers "goto in progress" forever, as the real handset does
         self.tracking_mode = 0
         self.commands: list[bytes] = []  # everything received, for assertions
         self._in = bytearray()
@@ -118,7 +120,8 @@ class FakeHandset:
         if letter in "bB":
             return self._goto(cmd)
         if letter == "L":
-            return (b"1" if self.mount.is_slewing() else b"0") + b"#"
+            busy = self.l_stuck or self.mount.is_slewing()
+            return (b"1" if busy else b"0") + b"#"
         if letter == "M":
             self.mount.abort()
             return b"#"

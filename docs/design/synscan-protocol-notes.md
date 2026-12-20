@@ -117,3 +117,8 @@ Not yet tried (they move the mount or change settings): `W`, `H`, `T`, `b`, `M`,
 The handset's own RA/Dec implied a stored site latitude of 41.65 deg (the Dec at Az 0 is
 `90 - (lat - alt)`, and two readings at different altitudes gave the same latitude). That is
 a default, not our site (see ADR 0009). Az/Alt does not depend on it.
+
+Second probe (goto and abort over the same link, December 2026): `b` was carried out (the tube
+slewed and stopped at `0E37E000`); `L` answered `1#` forever afterwards, including with the tube
+stopped, so it cannot be used to detect the end of a goto on this handset; `M` and the rate-zero
+`P` commands were acknowledged with `#`. Whether a non-zero `P` makes the axes move is not yet known.

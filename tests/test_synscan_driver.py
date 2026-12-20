@@ -491,3 +491,79 @@ def test_a_handset_that_stops_answering_rate_slews_midway_is_still_an_error(rig)
     rig.handset.ignores = "P"  # it answered before, so silence now is a failure, not a feature
     with pytest.raises(MountError, match="did not answer"):
         rig.mount.stop_tracking()
+
+
+# -- a handset whose L ("goto in progress") never goes back to 0 (seen on the real 2.x handset) ---
+def stuck_rig():
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, l_stuck=True)
+    r.mount.set_site(r.site)
+    r.mount.set_time(r.clock.now())
+    return r
+
+
+def count(r, letter: bytes) -> int:
+    return len([c for c in r.handset.commands if c[:1] == letter])
+
+
+def test_a_goto_is_judged_finished_by_the_position_when_l_never_says_so():
+    r = stuck_rig()
+    goal = AltAzPosition(90 * u.deg, 40 * u.deg)
+    r.mount.slew_altaz(goal)
+    r.mount.wait_until_settled(180 * u.s)  # would time out if it went by L alone
+    assert r.mount.get_altaz().separation(goal) < 1 * u.arcsec  # and not cut short on the way
+    assert sum("kept answering" in w for w in r.mount.warnings) == 1
+    assert count(r, b"M") == 1  # one try at clearing the flag
+
+
+def test_once_l_is_known_to_be_stuck_it_is_not_asked_again():
+    r = stuck_rig()
+    r.mount.slew_altaz(AltAzPosition(60 * u.deg, 40 * u.deg))
+    r.mount.wait_until_settled(180 * u.s)
+    asked = count(r, b"L")
+    r.mount.slew_altaz(AltAzPosition(30 * u.deg, 50 * u.deg))
+    r.mount.wait_until_settled(180 * u.s)
+    assert count(r, b"L") == asked
+    assert r.mount.get_altaz().separation(AltAzPosition(30 * u.deg, 50 * u.deg)) < 1 * u.arcsec
+    assert sum("kept answering" in w for w in r.mount.warnings) == 1
+
+
+def test_a_handset_whose_l_works_is_never_second_guessed(rig):
+    rig.mount.slew_altaz(AltAzPosition(90 * u.deg, 40 * u.deg))
+    rig.mount.wait_until_settled(180 * u.s)
+    assert not any("kept answering" in w for w in rig.mount.warnings)
+    assert count(rig, b"M") == 0
+
+
+def test_a_goto_that_never_moves_ends_after_the_tube_has_been_still_not_never():
+    class Stalled(FakeHandset):
+        def _goto(self, cmd: bytes) -> bytes:
+            return b"#"  # acknowledges and does nothing
+
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3)
+    handset = Stalled(r.physical, r.clock, l_stuck=True)
+    mount = SynScanMount(handset, r.clock)
+    mount.slew_altaz(AltAzPosition(90 * u.deg, 40 * u.deg))
+    mount.wait_until_settled(60 * u.s)  # returns; the caller sees the large error
+    assert mount.get_altaz().separation(AltAzPosition(90 * u.deg, 40 * u.deg)) > 10 * u.deg
+
+
+def test_tracking_works_after_a_goto_on_a_handset_with_a_stuck_l():
+    r = stuck_rig()
+    go_to_and_track(r, sky_target(r))
+    start = r.physical.true_radec()
+    worst = 0.0
+    for _ in range(60):
+        r.clock.sleep(1)
+        r.mount.track_step()
+        worst = max(worst, r.physical.true_radec().separation(start).to_value(u.arcsec))
+    assert worst < 3.0
+
+
+def test_abort_forgets_the_goto():
+    r = stuck_rig()
+    r.mount.slew_altaz(AltAzPosition(170 * u.deg, 40 * u.deg))
+    r.clock.sleep(2)
+    r.mount.abort()
+    here = r.mount.get_altaz()
+    r.clock.sleep(10)
+    assert r.mount.get_altaz().separation(here) < 1 * u.arcsec

@@ -88,8 +88,10 @@ Nothing here needs you to look at the sky. Keep the tube's path clear, and do th
 
 - [ ] **A1. Does a goto return?** (the first goto never gave the prompt back)
   `uv run okapi goto --mount-port /dev/ttyUSB0 --az 0 --alt 20 --timeout 60 --trace`
-  Pass: it ends by itself with `arrived:` and an error of a few arcseconds. If it runs to the
-  timeout, paste the trace: the `L` replies during and after the slew show why.
+  Pass: it ends by itself with `arrived:` and an error of a few arcseconds. On our handset the
+  first run of this prints `warning: the handset kept answering 'goto in progress'...` and ends
+  about 3 s after the tube stops: `L` never goes back to 0 there (ADR 0009), so the driver goes by
+  the position. If it still runs to the timeout, paste the trace.
 - [ ] **A2. Repeatability**
   Go to `--az 0 --alt 40`, then `--az 90 --alt 40`, then `--az 0 --alt 40` again.
   Pass: every reported error is a few arcseconds, and the last position matches the first.

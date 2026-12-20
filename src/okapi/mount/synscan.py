@@ -57,6 +57,10 @@ MAX_TRACK_RATE = 1.0 * u.deg / u.s
 MIN_RATE_FIRMWARE = {3: Version(3, 3, 0), 4: Version(4, 1, 1)}  # variable-rate slew
 RECOMMENDED_FIRMWARE = {3: Version(3, 38, 0), 4: Version(4, 38, 6)}  # protocol v3.3 baseline
 SETTLE_POLL_S = 0.25
+# Some handsets keep answering "goto in progress" (L=1) after the tube has stopped. A goto is
+# then judged finished when the tube has not moved for this long.
+STILL_ANGLE = 0.003 * u.deg
+STILL_TIME_S = 3.0
 
 
 _NO_RATE_SLEWS = (
@@ -129,6 +133,12 @@ class SynScanMount:
         # Does the handset answer variable-rate slews (``P``)? None until we have tried. Some
         # older handsets do not, and then goto still works but the Pi cannot drive tracking.
         self._rate_slews: bool | None = None
+        # Does ``L`` ever say a goto has ended? Once it has kept saying "busy" over a tube that
+        # was still, we stop asking it and go by the position alone.
+        self._l_unreliable = False
+        self._goto_target: AltAzPosition | None = None
+        self._still_pos: AltAzPosition | None = None
+        self._still_since = 0.0
         self._target: SkyCoord | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -310,6 +320,8 @@ class SynScanMount:
             self._ack(
                 encode_position_command("b", target.az.to_value(u.deg), target.alt.to_value(u.deg))
             )
+            self._goto_target = target
+            self._still_pos = None
             self._resume = self._tracking
 
     def slew_radec(self, target: SkyCoord) -> None:
@@ -319,11 +331,47 @@ class SynScanMount:
         cur = self.get_altaz()
         self.slew_altaz(AltAzPosition(cur.az + d_az, cur.alt + d_alt))
 
-    def _slew_in_progress(self) -> bool:
+    def _goto_flag(self) -> bool:
         reply = self._exchange(b"L", retries=2)
         if reply not in (b"0#", b"1#"):
             raise ProtocolError(f"bad goto-in-progress reply {reply!r}")
         return reply == b"1#"
+
+    def _still_long_enough(self) -> bool:
+        """True once the tube has not moved for ``STILL_TIME_S`` (every goto starts the count
+        again)."""
+        pos = self.get_altaz()
+        now = self._clock.monotonic()
+        if self._still_pos is None or pos.separation(self._still_pos) > STILL_ANGLE:
+            self._still_pos, self._still_since = pos, now
+            return False
+        return now - self._still_since >= STILL_TIME_S
+
+    def _slew_in_progress(self) -> bool:
+        """Is a goto running? The handset's ``L`` says so, unless it has shown that it keeps
+        saying "yes" after the tube has stopped (seen on the real 2.x handset); from then on the
+        answer comes from the position: still for ``STILL_TIME_S`` means the goto is over."""
+        if not self._l_unreliable:
+            if not self._goto_flag():
+                self._still_pos = None
+                return False
+            if not self._still_long_enough():
+                return True
+            self._l_unreliable = True
+            self._warn_once(
+                "the handset kept answering 'goto in progress' after the tube stopped, so a goto "
+                f"is judged finished when the tube has been still for {STILL_TIME_S:.0f} s"
+            )
+            with contextlib.suppress(MountError):
+                self._ack(b"M")  # in case that clears its flag; harmless on a stopped tube
+            self._goto_target = None
+            return False
+        if self._goto_target is None:
+            return False
+        if self._still_long_enough():
+            self._goto_target = None
+            return False
+        return True
 
     def is_slewing(self) -> bool:
         with self._lock:
@@ -344,6 +392,7 @@ class SynScanMount:
     def abort(self) -> None:
         with self._lock:
             self._ack(b"M")
+            self._goto_target = None
             self._stop_rates()
             if self._tracking:
                 self._lock_target()

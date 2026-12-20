@@ -49,3 +49,15 @@ moving). Starting tracking on such a handset is refused with a clear message, be
 A handset that answered `P` earlier and then goes silent is still an error. `--trace` on `goto`
 and `mount-info` prints every command, reply and delay (`TracingTransport`) so a stuck or ignored
 command is visible instead of silent.
+
+## Addendum: `L` stays "busy" after the goto has ended (found on the second real goto)
+
+On the real handset `L` answered `1#` for as long as it was asked, long after the position had
+stopped changing (`00000000,0E37E000` in every reading, 22 arcsec short of the target). The
+goto command waited on `L` and never returned. Now, if `L` says "busy" while the tube has not
+moved for 3 s (`STILL_TIME_S`, `STILL_ANGLE` 0.003 deg), the driver warns once, sends `M` once in
+case that clears the flag, and from then on never asks `L`: a goto is over when the tube has been
+still for 3 s. A handset whose `L` does go back to 0 is never second-guessed. The price on this
+handset is about 3 s after every goto; a goto that stalls far from its target also ends after 3 s
+and the caller sees the large error. The same trace showed the handset acknowledging the
+rate-zero `P` commands and `M`.
