@@ -264,18 +264,33 @@ class SynScanMount:
             if self._tracking and self._target is not None and not self._slew_in_progress():
                 self._lock_target()  # re-aim the running track through the new model
 
-    def set_site(self, site: EarthLocation) -> None:
-        """Tell the handset where it is, and read it back. A handset that does not answer ``W``
-        or ``w`` is left as it is, with a warning: okapi works in Az/Alt and keeps the site
-        itself, so the handset's copy matters only to someone using its keypad."""
-        lat, lon = float(site.lat.to_value(u.deg)), float(site.lon.to_value(u.deg))
+    def _send_setting(self, cmd: bytes, what: str, unchanged: str) -> bool:
+        """Send a site or time command. True if the handset answered ``#``. False, with a
+        warning, if it was silent or answered something else: okapi keeps its own copy of the
+        site and clock and does not need the handset's, so that is not worth stopping for."""
         try:
-            self._ack(encode_location(lat, lon))
+            self._ack(cmd)
         except NoReplyError:
             self._warn_once(
-                "the handset did not answer the location command; its site is unchanged"
+                f"the handset did not answer the {what} command; its {unchanged} is unchanged"
             )
-        else:
+            return False
+        except ProtocolError as e:
+            self._warn_once(
+                f"the handset answered the {what} command with something other than '#' ({e}); "
+                f"it may or may not have stored the {unchanged}: compare it with the GPS using "
+                "`okapi mount-info --gps-port ...`"
+            )
+            return False
+        return True
+
+    def set_site(self, site: EarthLocation) -> None:
+        """Tell the handset where it is, and read it back when it can. A handset that does not
+        take ``W`` cleanly, or answer ``w``, is left as it is, with a warning: okapi works in
+        Az/Alt and keeps the site itself, so the handset's copy matters only to someone using
+        its keypad."""
+        lat, lon = float(site.lat.to_value(u.deg)), float(site.lon.to_value(u.deg))
+        if self._send_setting(encode_location(lat, lon), "location", "site"):
             back = self._optional(b"w", length=9)
             if back is None:
                 self._warn_once("the handset does not answer location queries; site not verified")
@@ -292,11 +307,8 @@ class SynScanMount:
         self._site = site
 
     def set_time(self, t: Time) -> None:
-        """As ``set_site``: a handset that does not answer ``H`` or ``h`` keeps its own clock."""
-        try:
-            self._ack(encode_time(t))
-        except NoReplyError:
-            self._warn_once("the handset did not answer the time command; its clock is unchanged")
+        """As ``set_site``: a handset that does not take ``H`` cleanly keeps its own clock."""
+        if not self._send_setting(encode_time(t), "time", "clock"):
             return
         back = self._optional(b"h", length=9)
         if back is None:

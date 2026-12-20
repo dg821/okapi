@@ -168,3 +168,29 @@ def test_focus_reports_a_frame_it_cannot_decode(monkeypatch):
     monkeypatch.setattr("okapi.cli._make_camera", lambda: cam)
     r = CliRunner().invoke(app, ["focus", "--frames", "1"])
     assert r.exit_code == 1 and "could not read the frame" in r.output
+
+
+def test_mount_info_checks_the_handsets_site_and_time_against_the_gps(monkeypatch):
+    import astropy.units as u
+
+    from okapi.coords import AltAzPosition
+    from okapi.sim import make_synscan_rig
+
+    rig = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3)
+    rig.mount.set_site(rig.site)
+    rig.mount.set_time(rig.clock.now())
+    rig.mount.slew_altaz(AltAzPosition(100 * u.deg, 40 * u.deg))
+    rig.mount.wait_until_settled(120 * u.s)
+    monkeypatch.setattr("okapi.cli.SerialTransport", lambda port: rig.handset)
+    monkeypatch.setattr("okapi.cli.SystemClock", lambda: rig.clock)
+    args = ["mount-info", "x", "--fallback-lat", "40.0", "--fallback-lon", "-105.0"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "check: the handset's site and clock agree" in result.stdout
+    wrong = CliRunner().invoke(app, [*args[:3], "41.65", *args[4:]])
+    assert "check: the handset's RA/Dec differs" in wrong.stdout
+
+
+def test_mount_info_without_a_site_does_not_check():
+    result = CliRunner().invoke(app, ["mount-info", "--dry-run"])
+    assert result.exit_code == 0 and "check:" not in result.stdout

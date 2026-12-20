@@ -86,3 +86,14 @@ alt 20 ended at 17.009. It does not come back by itself (checked over 20 s and o
 Assumed, not measured: that the overshoot applies to every backwards move and not only long ones,
 and that a short positive move lands as accurately as the long ones did. The next real goto with
 `--trace` checks both.
+
+### Refinement: an odd acknowledgement of the site is a warning (found on the first `--gps-port` run)
+
+Sending the GPS site made the handset answer `06 23`, not `23`, and `goto` stopped with `expected
+'#' after b'W'` before moving anything. okapi does not need the handset's copy of the site or time,
+so an acknowledgement that is not `#` is now a warning (`it may or may not have stored it`), like
+silence is, and the goto goes ahead. A read-back that disagrees is still an error. Because the
+handset will not read the site back, `okapi mount-info --gps-port ...` compares its own RA/Dec with
+the one computed from the GPS site and the Pi's clock (`mount/handset_check.py`): a difference in
+RA is clock or longitude, in Dec latitude, and the handset is checked in either J2000 or of-date
+coordinates, whichever it turns out to use.

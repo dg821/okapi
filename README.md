@@ -84,19 +84,22 @@ Before every session:
 - [x] First goto (`--az 0 --alt 40`): the tube went up to near Polaris
 
 ### A. Indoors: only the numbers the Pi prints
+Results so far (December 2026): gotos in both directions land within 0.007 deg (about 30 arcsec) of
+the target on both axes, once the driver finishes backwards moves with a forward one.
+
 Nothing here needs you to look at the sky. Keep the tube's path clear, and do these in order.
 
-- [ ] **A1. Does a goto return?** (the first goto never gave the prompt back)
+- [x] **A1. Does a goto return?** (the first goto never gave the prompt back)
   `uv run okapi goto --mount-port /dev/ttyUSB0 --az 0 --alt 20 --timeout 60 --trace`
   Pass: it ends by itself with `arrived:` and an error of a few arcseconds. On our handset the
   first run of this prints `warning: the handset kept answering 'goto in progress'...` and ends
   about 3 s after the tube stops: `L` never goes back to 0 there (ADR 0009), so the driver goes by
   the position. If it still runs to the timeout, paste the trace.
-- [ ] **A2. Repeatability**
+- [x] **A2. Repeatability**
   Go to `--az 0 --alt 40`, then `--az 90 --alt 40`, then `--az 0 --alt 40` again.
   Pass: every reported error is a few tens of arcseconds at most (our handset lands about 20 arcsec
   low: one 16-bit step), and the last position matches the first.
-- [ ] **A2b. Backwards moves.** This handset lands correctly when an axis moves clockwise or up, but
+- [x] **A2b. Backwards moves.** This handset lands correctly when an axis moves clockwise or up, but
   stops about 3 deg past the target when it moves counterclockwise or down (az 90 to 0 ended at
   357.003; a move down to alt 20 ended at 17.009). The driver now follows a backwards goto with a
   short forward one. Check it on the real mount, each on one line with `--yes`:
@@ -104,22 +107,25 @@ Nothing here needs you to look at the sky. Keep the tube's path clear, and do th
   `--az 270 --alt 30`. Pass: every one ends within about 30 arcsec of its target, on its own, and
   the backwards ones take a few seconds longer. Add `--trace` to one backwards move: you should see
   two `b` commands, the second moving about 3 deg forward.
-- [ ] **A3. Abort**
+- [x] **A3. Abort**
   Start `--az 180 --alt 40`, press Ctrl-C partway, then run `uv run okapi mount-info /dev/ttyUSB0`
-  twice a few seconds apart. Pass: the trace shows the stop command (`M`) answered, and the two
-  positions are the same.
+  twice a few seconds apart. Pass: the two positions are the same. (Done: the tube stopped at once
+  and both reads agreed.)
 - [ ] **A4. Site and time from the Pi**
-  `uv run okapi goto --mount-port /dev/ttyUSB0 --gps-port /dev/ttyACM0 --az 0 --alt 40 --trace`
-  Pass: the trace shows `W` and `H` answered with `#`. A clean "did not answer" warning is also a
-  result: it means the handset keeps what you typed on its keypad, which is fine.
-- [ ] **A5. Handset clock and longitude**
-  ```
-  uv run okapi mount-info /dev/ttyUSB0 | grep "ra/dec"
-  uv run python -c "from astropy.time import Time; import astropy.units as u; t=Time.now(); print(round((t.sidereal_time('apparent', -75.1031*u.deg).deg + 180) % 360, 2))"
-  ```
-  Do this one first, right after power-up and before any goto: the formula assumes the tube is
-  still at Az 0, Alt 0. Run the two lines back to back. Pass: the two RA values agree
-  within about 0.5 deg. A 1 deg difference is about 4 minutes of clock error or 1 deg of longitude.
+  `uv run okapi goto --mount-port /dev/ttyUSB0 --gps-port /dev/ttyACM0 --az 0 --alt 40 --trace --yes`
+  The handset answers the location command (`W`) with `06 23`, an ACK byte and then `#`, and it will
+  not read the site back (`w` gets no reply). okapi treats that as a warning, not a failure: it
+  keeps its own copy of the site, and the handset's matters only to someone using its keypad.
+  Pass: the goto goes ahead and you see `the handset answered the location command with something
+  other than '#'`. Whether the handset stored the site is what A5 checks.
+- [ ] **A5. Does the handset have the right site and time?**
+  `uv run okapi mount-info /dev/ttyUSB0 --gps-port /dev/ttyACM0`
+  It computes the RA/Dec for the handset's current Az/Alt from the GPS site and the Pi's clock and
+  compares it with the handset's own RA/Dec. Pass: `check: the handset's site and clock agree with
+  the GPS`. A difference in RA is about 4 minutes of clock error per degree; in Dec it points to
+  latitude. This assumes the tube was level and pointing north at power-up: otherwise the
+  difference includes the pose. Do it once with the keypad values, then again after A4 to see
+  whether `W`/`H` changed anything.
 - [ ] **A6. Rate slews and tracking: the one that decides whether Pi-driven tracking can work**
   `uv run okapi goto --mount-port /dev/ttyUSB0 --gps-port /dev/ttyACM0 --az 0 --alt 40 --track 30 --trace`
   Pass: `T` and `P` are answered, and `tracked 30 s: ... drifted` is a few arcseconds. If the

@@ -25,6 +25,7 @@ from okapi.direction import DirectionError, parse_alt, parse_az, parse_dec, pars
 from okapi.focus import FocusStep, pixel_scale, watch_focus
 from okapi.hardware import make_hardware_rig
 from okapi.mount.base import MountError
+from okapi.mount.handset_check import check_handset_site
 from okapi.mount.synscan import SynScanMount
 from okapi.mount.transport import SerialTransport, TracingTransport, Transport
 from okapi.orbits.fit import OrbitFitError, determine_orbit
@@ -128,19 +129,31 @@ def mount_info(
     port: str = typer.Argument("", help="Serial device of the hand control, e.g. /dev/ttyUSB0"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Talk to a simulated hand control."),
     trace: bool = typer.Option(False, "--trace", help="Print every command and reply."),
+    gps_port: str = typer.Option("", help="GPS device: also check the handset's site and time"),
+    fallback_lat: float | None = typer.Option(None, help="Site latitude, to check the handset"),
+    fallback_lon: float | None = typer.Option(None, help="Site longitude (east +)"),
+    fallback_height: float = typer.Option(0.0, help="Site height, metres"),
 ) -> None:
     """Read-only first contact with the hand control: version, model, position, location, time.
 
-    Sends only queries (never a goto, rate or setting), so it is safe to run on the real mount."""
+    Sends only queries (never a goto, rate or setting), so it is safe to run on the real mount.
+    With a site (--gps-port, or --fallback-lat and --fallback-lon) it also checks whether the
+    handset's own RA/Dec agrees with the one computed from that site and the Pi's clock: that
+    shows whether the handset has the right site and time even though it will not say."""
     if not dry_run and not port:
         typer.echo("give the serial port (e.g. /dev/ttyUSB0), or use --dry-run", err=True)
         raise typer.Exit(code=2)
+    fallback = _fallback_site(fallback_lat, fallback_lon, fallback_height)
+    wants_check = bool(gps_port) or fallback is not None
+    check_site, _ = _goto_site(gps_port, fallback) if wants_check else (None, "")
     mount: SynScanMount | None = None
+    clock: Any = SystemClock()
     try:
         if dry_run:
-            mount = make_synscan_rig().mount
+            rig = make_synscan_rig()
+            mount, clock = rig.mount, rig.clock
         else:
-            mount = SynScanMount(_open_transport(port, trace), SystemClock())
+            mount = SynScanMount(_open_transport(port, trace), clock)
         report = mount.read_report()
     except (MountError, OSError) as e:  # OSError covers a missing or busy serial port
         typer.echo(f"could not talk to the hand control: {e}", err=True)
@@ -177,6 +190,11 @@ def mount_info(
             f"handset ra/dec: {ra:.4f}, {dec:+.4f} deg (by the handset's own stored site; "
             "unreliable until aligned, and not used by okapi)"
         )
+        if check_site is not None:
+            check = check_handset_site(report.altaz, report.handset_radec, check_site, clock.now())
+            typer.echo(f"check: {check.describe()}")
+    elif check_site is not None:
+        typer.echo("check: the handset gave no RA/Dec, so its site and time cannot be compared")
     for w in mount.warnings:
         typer.echo(f"warning: {w}")
 

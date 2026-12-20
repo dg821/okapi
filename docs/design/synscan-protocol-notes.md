@@ -128,3 +128,9 @@ up) lands within about 30 arcsec (a 16-bit step is 20 arcsec). Moving it the neg
 2.996 deg past the target and stays there, in both axes (az 90 to 0 ended at 357.003; az to 270
 ended at 267.004; a downward goto to alt 20 ended at 17.009). `L` stays `1#` after every goto.
 The driver finishes backwards gotos with a positive one (ADR 0009).
+
+Fourth probe (set location from the Pi): `W` + the GPS location was answered `06 23` (an ACK byte,
+then `#`), not the `23` the document gives. `w` still gets no reply, so nothing was read back and
+it is not known whether the handset stored the site. The driver warns and goes on (ADR 0009);
+`okapi mount-info --gps-port ...` compares the handset's own RA/Dec with the one computed from the
+GPS site and the Pi's clock to find out. The rate-zero `P` commands were again answered `#`.

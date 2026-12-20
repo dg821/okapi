@@ -671,3 +671,30 @@ def test_abort_cancels_the_finishing_move():
         r.mount.is_slewing()
         r.clock.sleep(1)
     assert count(r, b"b") == sent
+
+
+# -- a handset that answers the location and time commands with an ACK byte (the real one) --------
+class AckByteHandset(FakeHandset):
+    def _handle(self, cmd: bytes) -> bytes:
+        reply = super()._handle(cmd)
+        return b"\x06" + reply if cmd[:1] in (b"W", b"H") else reply
+
+
+def test_an_odd_acknowledgement_of_the_site_and_time_is_a_warning_not_a_failure():
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, firmware=Version(2, 2, 0), model=1)
+    mount = SynScanMount(AckByteHandset(r.physical, r.clock), r.clock)
+    mount.set_site(r.site)
+    mount.set_time(r.clock.now())
+    assert sum("something other than '#'" in w for w in mount.warnings) == 2  # location and time
+    assert any("location" in w for w in mount.warnings) and any("time" in w for w in mount.warnings)
+    assert mount.get_radec() is not None  # the Pi has the site, whatever the handset did with it
+
+
+def test_a_goto_with_a_site_works_on_a_handset_that_acks_oddly():
+    from okapi.session.goto import run_goto
+
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, firmware=Version(2, 2, 0), model=1)
+    mount = SynScanMount(AckByteHandset(r.physical, r.clock), r.clock)
+    goal = AltAzPosition(100 * u.deg, 40 * u.deg)
+    result = run_goto(mount, r.clock, altaz=goal, site=r.site)
+    assert result.error.to_value(u.arcsec) < 5
