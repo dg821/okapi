@@ -127,11 +127,20 @@ Nothing here needs you to look at the sky. Keep the tube's path clear, and do th
   difference includes the pose. Do it once with the keypad values, then again after A4 to see
   whether `W`/`H` changed anything.
 - [ ] **A6. Rate slews and tracking: the one that decides whether Pi-driven tracking can work**
-  `uv run okapi goto --mount-port /dev/ttyUSB0 --gps-port /dev/ttyACM0 --az 0 --alt 40 --track 30 --trace`
-  Pass: `T` and `P` are answered, and `tracked 30 s: ... drifted` is a few arcseconds. If the
-  handset ignores `P`, you get `the handset did not answer the variable-rate slew command`:
-  okapi cannot drive tracking with it. Then the choices are a handset firmware update or another
-  way to track; say so before going further.
+  `uv run okapi goto --mount-port /dev/ttyUSB0 --gps-port /dev/ttyACM0 --az 270 --alt 40 --track 30 --yes`
+  First result (December 2026): the handset answers `T` and non-zero `P` and the axes move
+  (the drift was 94 arcsec against 450 for no tracking at all), so rate slews work. But it ended
+  94 arcsec out, worse than the 24 and 18 arcsec seen at 11 s and 21 s, and the loop was commanding
+  13-22 arcsec/s on az and 17-21 on alt where the sky needs about 9.7 and 11.5: the handset seems
+  to apply less rate than it is told, or late. The run now prints the worst and rms drift.
+  Pass: worst drift a few arcseconds, and no steady climb. Run `--track 120` to see whether it
+  levels off.
+- [ ] **A7. How does the handset answer rate commands?**
+  `uv run okapi ratetest --mount-port /dev/ttyUSB0 --trace`  (asks first; moves a few arcminutes)
+  It turns each axis both ways at 30 arcsec/s for 6 s with no feedback and reports the speed it
+  got, as a percentage of the commanded rate, and how late it starts. Pass: about 100 % both ways
+  on both axes and no lag. A different percentage (say 60 %, or different going + and -) is a
+  number the tracking loop can be given; paste the four lines and I will use it.
 
 ### B. Outdoors, by eye (no camera)
 Any clear night. These check what the Pi cannot see.

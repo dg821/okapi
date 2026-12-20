@@ -177,3 +177,12 @@ def test_a_goto_in_the_negative_direction_still_lands_on_an_older_handset():
     run_goto(r.mount, r.clock, altaz=AltAzPosition(90 * u.deg, 50 * u.deg))
     result = run_goto(r.mount, r.clock, altaz=AltAzPosition(30 * u.deg, 30 * u.deg))
     assert result.error.to_value(u.arcsec) < 5  # not the 3 deg the handset leaves on its own
+
+
+def test_the_tracking_report_has_the_worst_and_rms_drift_and_every_sample(rig):
+    sky = altaz_to_radec(target(rig), rig.site, rig.clock.now())
+    result = run_goto(rig.mount, rig.clock, radec=sky, site=rig.site, track=20 * u.s)
+    t = result.track
+    assert t is not None and len(t.samples) == t.steps >= 19
+    assert t.worst >= t.drift and t.worst >= t.rms
+    assert t.worst.to_value(u.arcsec) == pytest.approx(max(d for _, d in t.samples))

@@ -29,7 +29,7 @@ def test_dry_run_radec_goto_with_ra_in_hours():
 def test_dry_run_with_tracking_reports_drift():
     r = run("goto", "--az", "100", "--alt", "40", "--track", "20", "--dry-run")
     assert r.exit_code == 0, r.output
-    assert "tracked 20 s" in r.stdout and "arcsec" in r.stdout
+    assert "tracked 20 s" in r.stdout and "worst" in r.stdout and "rms" in r.stdout
 
 
 def test_the_target_must_be_in_one_frame_and_complete():

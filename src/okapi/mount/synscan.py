@@ -573,6 +573,18 @@ class SynScanMount:
                 )
             self._set_rates(az_rate.to_value(u.arcsec / u.s), alt_rate.to_value(u.arcsec / u.s))
 
+    def set_axis_rates(self, az: u.Quantity, alt: u.Quantity) -> None:
+        """Turn the axes at constant signed rates until changed (``stop_axes`` ends it). For
+        measuring how the handset answers rate commands: not while tracking."""
+        with self._lock:
+            if self._tracking:
+                raise MountError("stop tracking before setting the axis rates by hand")
+            self._set_rates(float(az.to_value(u.arcsec / u.s)), float(alt.to_value(u.arcsec / u.s)))
+
+    def stop_axes(self) -> None:
+        with self._lock:
+            self._set_rates(0.0, 0.0)
+
     def _set_rates(self, az_arcsec_s: float, alt_arcsec_s: float) -> None:
         stopping = az_arcsec_s == 0.0 and alt_arcsec_s == 0.0
         if self._rate_slews is False:

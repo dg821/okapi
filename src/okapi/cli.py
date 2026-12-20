@@ -38,6 +38,7 @@ from okapi.session.calibrate import calibrate as run_calibration
 from okapi.session.goto import GotoDeclinedError, GotoError, describe, run_goto
 from okapi.session.night import format_report, run_night
 from okapi.session.plan import NightPlan, PlanError, load_plan
+from okapi.session.ratetest import RateTestError, run_ratetest
 from okapi.session.scan import (
     MODES,
     ScanConfig,
@@ -331,12 +332,71 @@ def goto(
         for w in mount.warnings:
             typer.echo(f"warning: {w}")
     if result.track is not None:
+        t = result.track
         typer.echo(
-            f"tracked {result.track.seconds:.0f} s: the mount's RA/Dec drifted "
-            f"{result.track.drift.to_value(u.arcsec):.1f} arcsec (encoders, not the sky: "
-            "check a star by eye)"
+            f"tracked {t.seconds:.0f} s: the mount's RA/Dec ended {t.drift.to_value(u.arcsec):.1f} "
+            f"arcsec from where it began (worst {t.worst.to_value(u.arcsec):.1f}, rms "
+            f"{t.rms.to_value(u.arcsec):.1f}); encoders, not the sky: check a star by eye"
         )
     typer.echo(f"ended at {describe(result.arrived)}")
+
+
+@app.command()
+def ratetest(
+    mount_port: str = typer.Option("", help="Hand control serial device, e.g. /dev/ttyUSB0"),
+    rate: float = typer.Option(30.0, help="Commanded rate, arcsec per second (sidereal is 15)"),
+    seconds: float = typer.Option(6.0, help="How long to turn each axis, seconds"),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask before moving."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Use a simulated mount."),
+    trace: bool = typer.Option(False, "--trace", help="Print every command and reply."),
+) -> None:
+    """Measure how fast each axis really turns at a commanded rate, in both directions.
+
+    Tracking drives the axes with rate commands and corrects from the measured position. This
+    turns each axis at a known rate for a few seconds with no feedback and reports the speed it
+    got, so a handset that turns slower, later or differently one way shows up as a number. The
+    tube moves only a few arcminutes in all."""
+    if not dry_run and not mount_port:
+        typer.echo("give --mount-port (e.g. /dev/ttyUSB0), or use --dry-run", err=True)
+        raise typer.Exit(code=2)
+    if dry_run:
+        rig = make_synscan_rig()
+        mount, clock = rig.mount, rig.clock
+    else:
+        clock = SystemClock()
+        try:
+            mount = SynScanMount(_open_transport(mount_port, trace), clock)
+        except (MountError, OSError) as e:
+            typer.echo(f"could not talk to the hand control: {e}", err=True)
+            raise typer.Exit(code=1) from e
+    try:
+        pos = mount.get_altaz()
+        typer.echo(
+            f"now: {describe(pos)}; each axis will turn both ways at {rate:g} arcsec/s for "
+            f"{seconds:g} s ({rate * seconds / 60:.1f} arcmin each)"
+        )
+        if not (yes or dry_run) and not typer.confirm("Turn the axes now?"):
+            typer.echo("not confirmed: the mount did not move", err=True)
+            raise typer.Exit(code=1)
+        results = run_ratetest(mount, clock, rate=rate, seconds=seconds, say=typer.echo)
+    except (RateTestError, MountError, OSError) as e:
+        typer.echo(f"rate test failed: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    except KeyboardInterrupt:
+        with contextlib.suppress(MountError, OSError):
+            mount.stop_axes()
+        typer.echo("interrupted: the axes were stopped", err=True)
+        raise typer.Exit(code=130) from None
+    finally:
+        mount.close()
+        for w in mount.warnings:
+            typer.echo(f"warning: {w}")
+    for name, pair in (("az", results[0:2]), ("alt", results[2:4])):
+        plus, minus = pair[0].ratio, pair[1].ratio
+        typer.echo(
+            f"{name}: applies {plus * 100:.0f} % of the commanded rate going + and "
+            f"{minus * 100:.0f} % going -"
+        )
 
 
 def _report(rep: Any) -> None:

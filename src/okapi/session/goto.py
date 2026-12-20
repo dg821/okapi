@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import astropy.units as u
+import numpy as np
 from astropy.coordinates import EarthLocation, SkyCoord
 
 from okapi.clock import Clock
@@ -42,6 +43,9 @@ class TrackReport:
     seconds: float
     steps: int
     drift: u.Quantity  # change of the mount's own RA/Dec over the run: near 0 if tracking works
+    worst: u.Quantity  # the largest drift seen at any step
+    rms: u.Quantity
+    samples: tuple[tuple[float, float], ...] = ()  # (seconds into the run, drift in arcsec)
 
 
 @dataclass(frozen=True)
@@ -137,19 +141,23 @@ def _hold(
     try:
         first = mount.get_radec()
         began = last_report = clock.monotonic()
-        steps = 0
+        samples: list[tuple[float, float]] = []
         while clock.monotonic() - began < total:
             clock.sleep(TRACK_STEP_S)
             mount.track_step()
-            steps += 1
+            drift = float(mount.get_radec().separation(first).to_value(u.arcsec))
+            samples.append((clock.monotonic() - began, drift))
             if clock.monotonic() - last_report >= TRACK_REPORT_EVERY_S:
                 last_report = clock.monotonic()
-                drift = mount.get_radec().separation(first)
-                say(
-                    f"  tracking {clock.monotonic() - began:5.0f} s: "
-                    f"drifted {drift.to_value(u.arcsec):.1f} arcsec"
-                )
-        drift = mount.get_radec().separation(first)
-        return TrackReport(clock.monotonic() - began, steps, drift)
+                say(f"  tracking {samples[-1][0]:5.0f} s: drifted {drift:.1f} arcsec")
+        drifts = np.array([d for _, d in samples]) if samples else np.zeros(1)
+        return TrackReport(
+            clock.monotonic() - began,
+            len(samples),
+            drifts[-1] * u.arcsec,
+            float(drifts.max()) * u.arcsec,
+            float(np.sqrt(np.mean(drifts**2))) * u.arcsec,
+            tuple(samples),
+        )
     finally:
         mount.stop_tracking()

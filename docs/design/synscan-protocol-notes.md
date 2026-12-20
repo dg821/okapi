@@ -134,3 +134,10 @@ then `#`), not the `23` the document gives. `w` still gets no reply, so nothing 
 it is not known whether the handset stored the site. The driver warns and goes on (ADR 0009);
 `okapi mount-info --gps-port ...` compares the handset's own RA/Dec with the one computed from the
 GPS site and the Pi's clock to find out. The rate-zero `P` commands were again answered `#`.
+
+Fifth probe (tracking, 30 s at az 270, alt 40): `T\x00` and non-zero variable-rate `P` commands
+were accepted and the axes moved in the right directions (az +, alt - for a setting western star),
+so rate slews work. `H` gets no reply (the time cannot be set from the Pi). The closed loop
+commanded 13-22 arcsec/s on az and 17-21 on alt where the sky needs about 9.7 and 11.5, and the
+drift read 24, 18 and 94 arcsec at 11, 21 and 30 s: the handset seems to apply less rate than it is
+told, or late. `okapi ratetest` measures that directly.

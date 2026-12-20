@@ -49,6 +49,7 @@ class FakeHandset:
         l_stuck: bool = False,
         overshoot: float = 0.0,
         return_pause_s: float | None = None,
+        rate_scale: float = 1.0,
     ) -> None:
         self.mount = mount
         self._clock = clock
@@ -64,6 +65,7 @@ class FakeHandset:
         # comes back after that many seconds, otherwise it stays there. Positive moves are exact.
         self.overshoot = overshoot
         self.return_pause_s = return_pause_s
+        self.rate_scale = rate_scale  # the axes turn at this fraction of the commanded rate
         self._return_to: AltAzPosition | None = None
         self._return_at: float | None = None
         self.tracking_mode = 0
@@ -243,7 +245,7 @@ class FakeHandset:
             axis, rate = decode_rate_slew(cmd)
         except ProtocolError:
             return b"#"  # fixed-rate and other P commands are accepted and ignored
-        self._rates[axis] = rate
+        self._rates[axis] = rate * self.rate_scale
         with contextlib.suppress(MountError):  # busy with a goto: the handset ignores it
             self.mount.set_axis_rates(
                 self._rates[AZ_AXIS] / 3600.0 * u.deg / u.s,
