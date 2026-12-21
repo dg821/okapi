@@ -79,3 +79,39 @@ def test_to_true_inverts_to_reported(az, alt):
     m = PointingModel(ROT)
     p = pos(az, alt)
     assert m.to_true(m.to_reported(p)).separation(p).to_value(u.arcsec) < 1e-4
+
+
+# -- what a rotation cannot model: encoder zero offsets ----------------------------------------
+def _with_zero_offsets(az0: float, alt0: float):
+    def reported(t):
+        return AltAzPosition(
+            ((t.az.to_value(u.deg) - az0) % 360) * u.deg, (t.alt.to_value(u.deg) - alt0) * u.deg
+        )
+
+    return reported
+
+
+def _sky_error_deg(model, reported) -> float:
+    rng = np.random.default_rng(1)
+    pts = [
+        AltAzPosition(float(a) * u.deg, float(h) * u.deg)
+        for a, h in zip(rng.uniform(0, 360, 300), rng.uniform(25, 80, 300), strict=True)
+    ]
+    return float(np.median([model.to_true(reported(t)).separation(t).to_value(u.deg) for t in pts]))
+
+
+def test_an_azimuth_zero_offset_is_a_rotation_and_is_fitted_exactly():
+    reported = _with_zero_offsets(270.0, 0.0)  # level, but pointing west when it was powered on
+    stars = [AltAzPosition(140 * u.deg, 55 * u.deg), AltAzPosition(40 * u.deg, 35 * u.deg)]
+    model = PointingModel.fit([(s, reported(s)) for s in stars])
+    assert _sky_error_deg(model, reported) < 0.01
+
+
+def test_an_altitude_zero_offset_is_not_a_rotation_so_the_error_is_about_the_offset():
+    """Powering up with the tube raised leaves an error across the sky of about that angle (the
+    README says to start level): this pins the limit down so a better model is a visible change."""
+    stars = [AltAzPosition(140 * u.deg, 55 * u.deg), AltAzPosition(40 * u.deg, 35 * u.deg)]
+    for alt0 in (5.0, 20.0):
+        reported = _with_zero_offsets(270.0, alt0)
+        model = PointingModel.fit([(s, reported(s)) for s in stars])
+        assert _sky_error_deg(model, reported) > alt0

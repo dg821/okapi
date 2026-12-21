@@ -78,6 +78,22 @@ class AlignedMount:
     def stop_tracking(self) -> None:
         self._inner.stop_tracking()
 
+    def track_step(self) -> None:
+        """Re-aim a mount that tracks by Pi-driven steps (the SynScan driver); others do not."""
+        step = getattr(self._inner, "track_step", None)
+        if step is not None:
+            step()
+
+    @property
+    def warnings(self) -> list[str]:
+        """What the driver underneath has warned about (empty for a mount that does not)."""
+        return list(getattr(self._inner, "warnings", []))
+
+    def close(self) -> None:
+        close = getattr(self._inner, "close", None)
+        if close is not None:
+            close()
+
     @property
     def is_tracking(self) -> bool:
         return self._inner.is_tracking

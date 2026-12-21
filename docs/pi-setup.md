@@ -42,6 +42,16 @@ internet time or GPS time:
   good to about a second, which is not good enough for LEO). Prefer a network.
 - `okapi doctor --gps-port ...` compares the clock with the GPS time and warns above 0.5 s.
 
+## 5b. How to power the telescope up (it matters for scan and night)
+The handset's zero is wherever the tube points when it is powered on. Okapi's pointing model
+(`pointing.py`) is a rotation fitted on two stars: it handles a base that is level but pointing the
+wrong way (the azimuth zero), and a slightly unlevel one. It cannot handle an **altitude** zero
+offset: with the tube raised 20 degrees at power-up the model is wrong by about 23 degrees across
+the sky (measured in `tests/test_pointing.py`). So power up with the tube **horizontal** (level
+with the horizon, checked with a level or a phone), pointing roughly north if you can. `goto`
+without `--align` works in the handset's own frame; `goto --align` runs the same two-star alignment
+as `scan` first, so its Az/Alt and RA/Dec are true.
+
 ## 6. Camera
 - T3i: mode dial **M**, auto power-off **off**, image quality RAW only, long-exposure noise
   reduction **off**. USB cable direct to the Pi.

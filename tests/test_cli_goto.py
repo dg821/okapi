@@ -161,3 +161,26 @@ def test_track_log_writes_every_step(tmp_path):
     assert lines[0] == "seconds,drift_arcsec,az_rate_arcsec_s,alt_rate_arcsec_s"
     assert len(lines) >= 10 and len(lines[1].split(",")) == 4
     assert f"wrote {len(lines) - 1} tracking steps" in r.stdout
+
+
+def test_align_runs_the_alignment_first_and_reports_the_true_frame():
+    r = run("goto", "--az", "100", "--alt", "40", "--dry-run", "--align")
+    assert r.exit_code == 0, r.output
+    assert "aligned on:" in r.stdout and "pointing model rms" in r.stdout
+    assert "aligned on stars" in r.stdout and "has not aligned" not in r.stdout
+    assert "arrived:" in r.stdout
+
+
+def test_without_align_the_note_says_the_frame_is_the_handsets_and_how_to_fix_it():
+    r = run("goto", "--az", "100", "--alt", "40", "--dry-run")
+    assert "has not aligned" in r.stdout and "--align" in r.stdout
+
+
+def test_align_needs_both_ports_unless_dry_run():
+    r = run("goto", "--az", "100", "--alt", "40", "--align", "--mount-port", "/dev/nope")
+    assert r.exit_code == 2 and "--gps-port" in r.output
+
+
+def test_align_and_track_are_refused_together():
+    r = run("goto", "--az", "100", "--alt", "40", "--dry-run", "--align", "--track", "10")
+    assert r.exit_code == 2 and "cannot be combined" in r.output

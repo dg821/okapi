@@ -248,3 +248,47 @@ def test_a_current_handset_is_still_re_aimed_every_step():
     before = len(sent(r, b"P"))
     run_goto(r.mount, r.clock, radec=sky, site=r.site, track=30 * u.s)
     assert len(sent(r, b"P")) - before >= 2 * 25
+
+
+# -- --align: goto in the true frame instead of the handset's -----------------------------
+def _rotated_rig():
+    from okapi.session.calibrate import calibrate
+    from okapi.sim_night import make_night_rig
+
+    rig = make_night_rig(frame_rotation=(0 * u.deg, 0 * u.deg, 30 * u.deg))
+    return rig, calibrate(
+        mount=rig.mount,
+        camera=rig.camera,
+        solver=rig.solver,
+        gps=rig.gps,
+        clock=rig.clock,
+        settings=rig.settings,
+    )
+
+
+def test_a_plain_goto_lands_in_the_handsets_frame_not_the_true_one():
+    rig = make_night_rig_only()
+    run_goto(rig.mount, rig.clock, altaz=AltAzPosition(100 * u.deg, 40 * u.deg), site=rig.site)
+    true = rig.physical.true_altaz()
+    assert true.separation(AltAzPosition(100 * u.deg, 40 * u.deg)).to_value(u.deg) > 5
+
+
+def make_night_rig_only():
+    from okapi.sim_night import make_night_rig
+
+    return make_night_rig(frame_rotation=(0 * u.deg, 0 * u.deg, 30 * u.deg))
+
+
+def test_an_aligned_goto_lands_on_the_true_position():
+    rig, cal = _rotated_rig()
+    goal = AltAzPosition(100 * u.deg, 40 * u.deg)
+    result = run_goto(cal.mount, rig.clock, altaz=goal, site=cal.site)
+    assert rig.physical.true_altaz().separation(goal).to_value(u.deg) < 0.1
+    assert result.error.to_value(u.arcsec) < 60
+
+
+def test_an_aligned_goto_to_a_sky_position_points_at_that_sky_position():
+    rig, cal = _rotated_rig()
+    sky = altaz_to_radec(AltAzPosition(100 * u.deg, 40 * u.deg), cal.site, rig.clock.now())
+    run_goto(cal.mount, rig.clock, radec=sky, site=cal.site)
+    assert rig.physical.true_radec().separation(sky).to_value(u.deg) < 0.15

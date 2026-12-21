@@ -271,20 +271,47 @@ def goto(
     track_log: str = typer.Option(
         "", help="With --track: write each step (time, drift, rates) here"
     ),
+    align: bool = typer.Option(
+        False,
+        "--align",
+        help="First align on two stars with the camera (as scan does), so Az/Alt and RA/Dec are "
+        "true: needs the camera, ASTAP, a clear sky and --gps-port",
+    ),
+    astap_path: str = typer.Option("astap_cli", help="With --align: ASTAP command-line executable"),
 ) -> None:
     """Slew the mount to one position and read back where it ended up.
 
     The target is RA/Dec or Az/Alt. An RA/Dec target, and --track, need the site (a GPS port or
     --fallback-lat/--fallback-lon). Until the mount is aligned against stars, positions are in
     the handset's own frame (zero where it was powered on), so this tests how well the mount
-    reaches a position, not whether a star is in the eyepiece."""
+    reaches a position, not whether a star is in the eyepiece. With --align it first runs the same
+    two-star alignment that scan and night use, and the position is then the true sky position."""
     sky, horizon = _goto_target(ra, dec, az, alt)
+    if align and track > 0:
+        typer.echo("--track and --align cannot be combined yet", err=True)
+        raise typer.Exit(code=2)
+    if align and not dry_run and not (mount_port and gps_port):
+        typer.echo("--align needs --mount-port and --gps-port (or --dry-run)", err=True)
+        raise typer.Exit(code=2)
     if not dry_run and not mount_port:
         typer.echo("give --mount-port (e.g. /dev/ttyUSB0), or use --dry-run", err=True)
         raise typer.Exit(code=2)
     fallback = _fallback_site(fallback_lat, fallback_lon, fallback_height)
-    opened: SynScanMount | None = None
-    if dry_run:
+    opened: Any = None
+    setup: _NightSetup | None = None
+    if align:
+        if trace:
+            typer.echo("note: --trace is not available with --align", err=True)
+        setup, cal = _open_calibrated(
+            dry_run=dry_run,
+            mount_port=mount_port,
+            gps_port=gps_port,
+            astap_path=astap_path,
+            fallback=fallback,
+            satellites=[],
+        )
+        opened, clock, site, source = cal.mount, setup.clock, cal.site, "aligned"
+    elif dry_run:
         rig = make_synscan_rig()
         opened, clock, site, source = rig.mount, rig.clock, rig.site, "simulated"
     else:
@@ -304,10 +331,14 @@ def goto(
     mount = opened
     if site is not None:
         typer.echo(f"site: {site.lat.deg:.4f}, {site.lon.deg:.4f} ({source})")
-    typer.echo(
-        "note: okapi has not aligned this mount against stars, so positions are in the handset's "
-        "own frame (zero where it was powered on); the mount reaching its target is what is tested"
-    )
+    if align:
+        typer.echo("aligned on stars: Az/Alt and RA/Dec below are true sky positions")
+    else:
+        typer.echo(
+            "note: okapi has not aligned this mount against stars, so positions are in the "
+            "handset's own frame (zero where it was powered on); the mount reaching its target "
+            "is what is tested (--align makes them true)"
+        )
     try:
         result = run_goto(
             mount,
@@ -332,7 +363,10 @@ def goto(
         typer.echo("interrupted: the slew was cancelled", err=True)
         raise typer.Exit(code=130) from None
     finally:
-        mount.close()  # zeroes the axis rates and closes the port
+        if setup is not None:
+            setup.close()
+        else:
+            mount.close()  # zeroes the axis rates and closes the port
         for w in mount.warnings:
             typer.echo(f"warning: {w}")
     if result.track is not None:

@@ -14,15 +14,16 @@ really in the eyepiece, you check by eye.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Protocol
 
 import astropy.units as u
 import numpy as np
 from astropy.coordinates import EarthLocation, SkyCoord
+from astropy.time import Time
 
 from okapi.clock import Clock
 from okapi.coords import AltAzPosition, radec_to_altaz
 from okapi.mount.base import MAX_ALTITUDE, MIN_ALTITUDE
-from okapi.mount.synscan import SynScanMount
 
 POLL_S = 0.5  # how often to ask whether the goto has finished
 PROGRESS_EVERY_S = 2.0
@@ -36,6 +37,22 @@ class GotoError(RuntimeError):
 
 class GotoDeclinedError(GotoError):
     """The person said no, so the mount was not moved."""
+
+
+class GotoMount(Protocol):
+    """What ``run_goto`` needs: the SynScan driver itself, or an ``AlignedMount`` around it."""
+
+    def set_site(self, site: EarthLocation) -> None: ...
+    def set_time(self, t: Time) -> None: ...
+    def get_altaz(self) -> AltAzPosition: ...
+    def get_radec(self) -> SkyCoord: ...
+    def slew_altaz(self, target: AltAzPosition) -> None: ...
+    def slew_radec(self, target: SkyCoord) -> None: ...
+    def is_slewing(self) -> bool: ...
+    def abort(self) -> None: ...
+    def start_tracking(self) -> None: ...
+    def stop_tracking(self) -> None: ...
+    def track_step(self) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -64,7 +81,7 @@ def describe(p: AltAzPosition) -> str:
 
 
 def run_goto(
-    mount: SynScanMount,
+    mount: GotoMount,
     clock: Clock,
     *,
     altaz: AltAzPosition | None = None,
@@ -134,7 +151,7 @@ def run_goto(
 
 
 def _hold(
-    mount: SynScanMount, clock: Clock, duration: u.Quantity, say: Callable[[str], None]
+    mount: GotoMount, clock: Clock, duration: u.Quantity, say: Callable[[str], None]
 ) -> TrackReport:
     """Track where the mount is pointing for ``duration``; the tracking is switched off after."""
     total = duration.to_value(u.s)
