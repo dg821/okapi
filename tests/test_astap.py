@@ -97,7 +97,7 @@ def test_write_fits_records_optics_and_binned_pixel_size(tmp_path):
     p = tmp_path / "f.fits"
     write_fits(p, np.zeros((8, 6), np.float32), Optics(), 2, image())
     h = fits.getheader(p)
-    assert h["FOCALLEN"] == 1200.0
+    assert h["FOCALLEN"] == 2400.0
     assert h["XPIXSZ"] == pytest.approx(8.6)
     assert h["EXPTIME"] == 2.0
     assert fits.getdata(p).shape == (8, 6)

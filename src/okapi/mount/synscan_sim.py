@@ -73,6 +73,8 @@ class FakeHandset:
         # it arrives after the next command is sent (so it is read as that command's reply)
         self.late = late
         self._late_reply = b""
+        self.az_unwrapped = 0.0  # turns of the azimuth cables from power-up, as the real ones feel
+        self.max_az_wind = 0.0
         self._return_to: AltAzPosition | None = None
         self._return_at: float | None = None
         self.tracking_mode = 0
@@ -189,6 +191,8 @@ class FakeHandset:
             az, alt = decode_angle(first), signed(decode_angle(second))
             goal = AltAzPosition(az * u.deg, alt * u.deg)
             here = self.mount.get_altaz()
+            self.az_unwrapped += float(wrap180(goal.az - self.az_unwrapped * u.deg).to_value(u.deg))
+            self.max_az_wind = max(self.max_az_wind, abs(self.az_unwrapped))
             dead_zone = 0.001 * u.deg  # a move this small is not a move
             az_back = bool(wrap180(goal.az - here.az) < -dead_zone)
             alt_back = bool(goal.alt - here.alt < -dead_zone)

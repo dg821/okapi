@@ -62,7 +62,7 @@ as `scan` first, so its Az/Alt and RA/Dec are true.
 - `uv run okapi snap --exposure 2 --iso 1600` takes one frame and stores the RAW in `data/snaps/`;
   it prints the decoded size, median, and how many pixels hit the maximum (saturation).
 - `uv run okapi snap --solve --focal-length 50` also plate-solves it blind. Give the focal length of
-  whatever lens you used (the default, 1200, is the telescope). It needs a frame with stars.
+  whatever lens you used (the default, 2400, is the telescope with its 2x Barlow; the XT10g alone is 1200). It needs a frame with stars.
 - `uv run okapi focus --exposure 1 --iso 3200` takes frame after frame and prints the star size (half-flux
   radius). At the telescope, turn the focuser slowly until it is smallest, then stop with Ctrl-C. Use a
   bright star; keep the exposure short so stars do not trail. A Bahtinov mask is the better primary tool.

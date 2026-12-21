@@ -69,11 +69,16 @@ def run_astap(argv: list[str], timeout: float) -> RunResult:
     return RunResult(proc.returncode, proc.stdout, proc.stderr)
 
 
+# The XT10g is 1200 mm; the T3i cannot reach focus without a 2x Barlow in the path, which makes the
+# system about 2400 mm (nominal: measure it with a plate solve and correct it here).
+TELESCOPE_FOCAL_LENGTH_MM = 2400.0
+
+
 @dataclass(frozen=True)
 class Optics:
-    """Defaults: Orion XT10g (1200 mm focal length) with a Canon T3i (22.3 mm / 5184 px)."""
+    """Defaults: Orion XT10g with a 2x Barlow (about 2400 mm) and a Canon T3i (22.3 mm / 5184 px)."""
 
-    focal_length: u.Quantity = 1200 * u.mm
+    focal_length: u.Quantity = TELESCOPE_FOCAL_LENGTH_MM * u.mm
     pixel_size: u.Quantity = 4.3 * u.um  # unbinned pixel pitch
 
 

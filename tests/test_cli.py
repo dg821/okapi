@@ -219,3 +219,12 @@ def test_scan_refuses_an_unknown_mode():
 def test_calibrate_accepts_trace_in_a_dry_run():
     r = CliRunner().invoke(app, ["calibrate", "--dry-run", "--trace"])
     assert r.exit_code == 0, r.output
+
+
+def test_calibration_commands_accept_the_focal_length_with_a_barlow():
+    for args in (
+        ["calibrate", "--dry-run", "--focal-length", "2400"],
+        ["goto", "--dry-run", "--align", "--az", "100", "--alt", "40", "--focal-length", "2400"],
+    ):
+        r = CliRunner().invoke(app, args)
+        assert r.exit_code == 0, (args, r.output)

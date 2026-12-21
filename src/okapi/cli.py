@@ -55,7 +55,7 @@ from okapi.session.scan import (
 )
 from okapi.sim import make_sim_rig, make_synscan_rig
 from okapi.sim_night import decode_npy, make_night_rig
-from okapi.solve.astap import AstapSolver, Optics
+from okapi.solve.astap import TELESCOPE_FOCAL_LENGTH_MM, AstapSolver, Optics
 from okapi.solve.base import SolveError, SolverProtocol
 from okapi.targets import GeoSlotTarget, StateTarget, Target, TleTarget, parse_tles
 
@@ -85,6 +85,9 @@ def calibrate(
     exposure: float = typer.Option(2.0, help="Alignment exposure, seconds"),
     iso: int = typer.Option(1600, help="Alignment ISO"),
     astap_path: str = typer.Option("astap_cli", help="ASTAP command-line executable"),
+    focal_length: float = typer.Option(
+        TELESCOPE_FOCAL_LENGTH_MM, help="Focal length in mm, with the 2x Barlow"
+    ),
     fallback_lat: float | None = typer.Option(None, help="Site latitude if GPS has no fix, deg"),
     fallback_lon: float | None = typer.Option(None, help="Site longitude (east +), deg"),
     fallback_height: float = typer.Option(0.0, help="Site height, metres"),
@@ -103,7 +106,9 @@ def calibrate(
         else None
     )
     if not dry_run:
-        _calibrate_hardware(mount_port, gps_port, exposure * u.s, iso, astap_path, fallback, trace)
+        _calibrate_hardware(
+            mount_port, gps_port, exposure * u.s, iso, astap_path, fallback, trace, focal_length
+        )
         return
     rig = make_sim_rig()
     try:
@@ -279,6 +284,9 @@ def goto(
         "true: needs the camera, ASTAP, a clear sky and --gps-port",
     ),
     astap_path: str = typer.Option("astap_cli", help="With --align: ASTAP command-line executable"),
+    focal_length: float = typer.Option(
+        TELESCOPE_FOCAL_LENGTH_MM, help="Focal length in mm, with the 2x Barlow"
+    ),
 ) -> None:
     """Slew the mount to one position and read back where it ended up.
 
@@ -309,6 +317,7 @@ def goto(
             fallback=fallback,
             satellites=[],
             trace=trace,
+            focal_length=focal_length,
         )
         opened, clock, site, source = cal.mount, setup.clock, cal.site, "aligned"
     elif dry_run:
@@ -469,6 +478,7 @@ def _calibrate_hardware(
     astap_path: str,
     fallback: Any,
     trace: bool = False,
+    focal_length: float = TELESCOPE_FOCAL_LENGTH_MM,
 ) -> None:
     try:
         rig = make_hardware_rig(
@@ -478,6 +488,7 @@ def _calibrate_hardware(
             iso=iso,
             astap_path=astap_path,
             trace=typer.echo if trace else None,
+            focal_length=focal_length * u.mm,
         )
     except (MountError, OSError) as e:
         typer.echo(f"could not open the hardware: {e}", err=True)
@@ -554,13 +565,19 @@ def _simulated_setup(satellites: list[Target]) -> _NightSetup:
 
 
 def _hardware_setup(
-    mount_port: str, gps_port: str, astap_path: str, fallback: Any, trace: bool = False
+    mount_port: str,
+    gps_port: str,
+    astap_path: str,
+    fallback: Any,
+    trace: bool = False,
+    focal_length: float = TELESCOPE_FOCAL_LENGTH_MM,
 ) -> _NightSetup:
     hw = make_hardware_rig(
         mount_port=mount_port,
         gps_port=gps_port,
         astap_path=astap_path,
         trace=typer.echo if trace else None,
+        focal_length=focal_length * u.mm,
     )
 
     def calibrate_and_follow() -> Any:
@@ -601,6 +618,7 @@ def _open_calibrated(
     fallback: Any,
     satellites: list[Target],
     trace: bool = False,
+    focal_length: float = TELESCOPE_FOCAL_LENGTH_MM,
 ) -> tuple[_NightSetup, Any]:
     """Open the rig (real or simulated) and run the nightly calibration. Returns the setup, which
     the caller must close, and the calibration report (its ``mount`` is the aligned mount)."""
@@ -611,7 +629,7 @@ def _open_calibrated(
         setup = (
             _simulated_setup(satellites)
             if dry_run
-            else _hardware_setup(mount_port, gps_port, astap_path, fallback, trace)
+            else _hardware_setup(mount_port, gps_port, astap_path, fallback, trace, focal_length)
         )
     except (MountError, OSError) as e:
         typer.echo(f"could not open the hardware: {e}", err=True)
@@ -637,6 +655,9 @@ def night(
     mount_port: str = typer.Option("", help="Hand control serial device"),
     gps_port: str = typer.Option("", help="GPS NMEA serial device"),
     astap_path: str = typer.Option("astap_cli", help="ASTAP command-line executable"),
+    focal_length: float = typer.Option(
+        TELESCOPE_FOCAL_LENGTH_MM, help="Focal length in mm, with the 2x Barlow"
+    ),
     fallback_lat: float | None = typer.Option(None, help="Site latitude if GPS has no fix"),
     fallback_lon: float | None = typer.Option(None, help="Site longitude (east +)"),
     fallback_height: float = typer.Option(0.0, help="Site height, metres"),
@@ -650,6 +671,7 @@ def night(
         astap_path=astap_path,
         fallback=_fallback_site(fallback_lat, fallback_lon, fallback_height),
         satellites=_sim_truth(plan) if dry_run else [],
+        focal_length=focal_length,
     )
     try:
         report = run_night(
@@ -814,7 +836,9 @@ def focus(
     frames: int = typer.Option(
         0, help="Frames to take; 0 keeps going until Ctrl-C (a dry run takes 11)"
     ),
-    focal_length: float = typer.Option(1200.0, help="Focal length in mm, for the size in arcsec"),
+    focal_length: float = typer.Option(
+        TELESCOPE_FOCAL_LENGTH_MM, help="Focal length in mm, for the size in arcsec"
+    ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Watch a simulated camera being focused through the best point."
     ),
@@ -876,7 +900,9 @@ def snap(
     iso: int = typer.Option(1600, help="ISO"),
     out: Path = typer.Option(Path("data/snaps"), help="Where to store the RAW file"),
     solve: bool = typer.Option(False, "--solve", help="Also plate-solve the frame (blind)"),
-    focal_length: float = typer.Option(1200.0, help="Focal length in mm, for --solve"),
+    focal_length: float = typer.Option(
+        TELESCOPE_FOCAL_LENGTH_MM, help="Focal length in mm, for --solve"
+    ),
     astap_path: str = typer.Option("astap_cli", help="ASTAP command-line executable"),
 ) -> None:
     """Take one frame with the camera (no telescope needed) and check what came out."""
@@ -975,7 +1001,7 @@ def _hint_from_options(
 @app.command("solve")
 def solve_command(
     file: Path = typer.Argument(..., help="A RAW image (.cr2) to plate-solve"),
-    focal_length: float = typer.Option(1200.0, help="Focal length in mm"),
+    focal_length: float = typer.Option(TELESCOPE_FOCAL_LENGTH_MM, help="Focal length in mm"),
     ra: str | None = typer.Option(
         None, help="Hint: right ascension, degrees or hours (83.8, 5h35m17s, 05:35:17)"
     ),
@@ -1016,7 +1042,7 @@ def bodies(
         None, help="UTC time the exposure started (default: the sidecar's start_time_utc)"
     ),
     exposure: float | None = typer.Option(None, help="Exposure, seconds (default: the sidecar)"),
-    focal_length: float = typer.Option(1200.0, help="Focal length in mm"),
+    focal_length: float = typer.Option(TELESCOPE_FOCAL_LENGTH_MM, help="Focal length in mm"),
     ra: str | None = typer.Option(None, help="Solve hint: right ascension"),
     dec: str | None = typer.Option(None, help="Solve hint: declination"),
     radius: float = typer.Option(10.0, help="Solve search radius around the hint, degrees"),
@@ -1151,7 +1177,9 @@ def scan(
     frames: int = typer.Option(1, help="Frames at each tile"),
     overlap: float = typer.Option(0.15, help="Fraction of overlap between neighbouring tiles"),
     dither: float = typer.Option(0.0, help="Random offset of each extra frame, arcsec (0 = off)"),
-    focal_length: float = typer.Option(1200.0, help="Focal length in mm (sets the tile size)"),
+    focal_length: float = typer.Option(
+        TELESCOPE_FOCAL_LENGTH_MM, help="Focal length in mm (sets the tile size)"
+    ),
     solve: bool | None = typer.Option(
         None,
         "--solve/--no-solve",
@@ -1250,6 +1278,7 @@ def scan(
         astap_path=astap_path,
         fallback=fallback,
         satellites=[],
+        focal_length=focal_length,
     )
     try:
         report = run_scan(

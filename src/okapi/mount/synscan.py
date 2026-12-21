@@ -33,6 +33,7 @@ from okapi.coords import (
     wrap180,
 )
 from okapi.mount.base import MAX_ALTITUDE, MIN_ALTITUDE, MountError, MountLimitError
+from okapi.mount.cable import plan_azimuth_hops, unwrap_step
 from okapi.mount.radec import slew_radec_via_altaz
 from okapi.mount.synscan_protocol import (
     ALT_AXIS,
@@ -137,15 +138,22 @@ class SynScanMount:
         background_tracking: bool = False,
         az_rate_sign: int = 1,
         alt_rate_sign: int = 1,
+        cable_limit: u.Quantity | None = 180 * u.deg,
     ) -> None:
         """``background_tracking`` starts a thread that re-aims every ``track_period``; leave it
         off in simulation and call ``track_step`` yourself. ``az_rate_sign`` / ``alt_rate_sign``
-        flip an axis whose positive rate turns out to move the wrong way (see the hardware test)."""
+        flip an axis whose positive rate turns out to move the wrong way (see the hardware test).
+        ``cable_limit`` is how far either way the azimuth may wind from where the telescope was
+        powered up (None: no limit); a goto that would cross it is made in hops the long way."""
         self._t = transport
         self._clock = clock
         self._rate = assumed_slew_rate
         self._period = track_period
         self._never_answered: set[bytes] = set()
+        self._cable_limit = None if cable_limit is None else float(cable_limit.to_value(u.deg))
+        self._az_unwrapped: float | None = None  # azimuth wound from the power-up position, deg
+        self._waypoints: list[AltAzPosition] = []  # hops still to go on a long way round
+        self._hop_intermediate = False  # the goto running now is a hop, not the last move
         self.resyncs = 0  # replies that arrived one command late and were discarded
         self._last_step: float | None = None
         self.last_rates: tuple[float, float] | None = None  # arcsec/s az, alt: the last step
@@ -372,7 +380,25 @@ class SynScanMount:
     # -- position ----------------------------------------------------------------------------
     def get_altaz(self) -> AltAzPosition:
         az, alt = parse_position(self._exchange(b"z", retries=2))
+        self._note_azimuth(az)
         return AltAzPosition(az * u.deg, signed(alt) * u.deg)
+
+    @property
+    def az_unwrapped(self) -> float | None:
+        """Degrees the azimuth has turned from the power-up position (cables at rest there),
+        positive clockwise, as last seen; None before the first reading."""
+        return self._az_unwrapped
+
+    def _note_azimuth(self, reading: float) -> None:
+        if self._az_unwrapped is None:
+            self._az_unwrapped = unwrap_step(0.0, reading)  # the cables start at rest
+        else:
+            self._az_unwrapped = unwrap_step(self._az_unwrapped, reading)
+        if self._cable_limit is not None and abs(self._az_unwrapped) > self._cable_limit + 5.0:
+            self._warn_once(
+                f"the azimuth has wound {self._az_unwrapped:+.0f} degrees from where the telescope "
+                f"was powered up (limit {self._cable_limit:.0f}): check the cables and unwind"
+            )
 
     def get_radec(self) -> SkyCoord:
         """Computed from Az/Alt, assuming the handset's frame is the true horizon frame."""
@@ -395,31 +421,64 @@ class SynScanMount:
     def slew_altaz(self, target: AltAzPosition) -> None:
         """Start a goto and return. On an older handset a goto that turns an axis the negative way
         ends about 3 deg past the target, so it is followed by a short positive one that
-        ``is_slewing`` starts by itself: callers just wait for ``is_slewing`` to go False."""
+        ``is_slewing`` starts by itself: callers just wait for ``is_slewing`` to go False. A move
+        whose shortest way would wind the azimuth cables past the limit is made in hops the other
+        way round, each started by ``is_slewing`` when the one before has finished."""
         self._check_limits(target)
         with self._lock:
             self._stop_rates()
-            backwards = False
-            if self.info.version.is_legacy:
-                start = self.get_altaz()
-                backwards = self._moves_backwards(start, target)
-                if (
-                    backwards
-                    and target.alt < start.alt
-                    and target.alt < MIN_ALTITUDE + OVERSHOOT_GUARD
-                ):
-                    raise MountLimitError(
-                        f"altitude {target.alt:.1f} is too close to the {MIN_ALTITUDE} limit to "
-                        "move down to: this handset overshoots about 3 deg when moving down. "
-                        "Go to a lower altitude from below, or pick a higher target"
-                    )
-            self._ack(
-                encode_position_command("b", target.az.to_value(u.deg), target.alt.to_value(u.deg))
-            )
-            self._goto_target = target
-            self._pending_final = target if backwards else None
-            self._still_pos = None
-            self._resume = self._tracking
+            stops = self._plan_stops(target)
+            self._waypoints = stops[1:]
+            self._start_goto(stops[0], final=not self._waypoints)
+
+    def _plan_stops(self, target: AltAzPosition) -> list[AltAzPosition]:
+        """The gotos that reach ``target``: just it, or hops round the long way (same altitude)."""
+        if self._cable_limit is None:
+            return [target]
+        if self._az_unwrapped is None:
+            self.get_altaz()
+        assert self._az_unwrapped is not None
+        unwrapped = plan_azimuth_hops(
+            self._az_unwrapped, float(target.az.to_value(u.deg)), limit=self._cable_limit
+        )
+        if len(unwrapped) == 1:
+            return [target]
+        return [AltAzPosition((az % 360.0) * u.deg, target.alt) for az in unwrapped[:-1]] + [target]
+
+    def _start_goto(self, target: AltAzPosition, *, final: bool) -> None:
+        """Send one goto. ``final`` is False for a hop: no finishing move after it."""
+        backwards = False
+        if self.info.version.is_legacy:
+            start = self.get_altaz()
+            backwards = self._moves_backwards(start, target)
+            if (
+                final
+                and backwards
+                and target.alt < start.alt
+                and target.alt < MIN_ALTITUDE + OVERSHOOT_GUARD
+            ):
+                raise MountLimitError(
+                    f"altitude {target.alt:.1f} is too close to the {MIN_ALTITUDE} limit to "
+                    "move down to: this handset overshoots about 3 deg when moving down. "
+                    "Go to a lower altitude from below, or pick a higher target"
+                )
+        self._ack(
+            encode_position_command("b", target.az.to_value(u.deg), target.alt.to_value(u.deg))
+        )
+        self._goto_target = target
+        self._hop_intermediate = not final
+        self._pending_final = target if (backwards and final) else None
+        self._still_pos = None
+        self._resume = self._tracking
+
+    def _start_next_hop(self) -> bool:
+        """When a hop has finished, start the next one. False if there is none."""
+        if not self._waypoints:
+            self._hop_intermediate = False
+            return False
+        hop = self._waypoints.pop(0)
+        self._start_goto(hop, final=not self._waypoints)
+        return True
 
     def slew_radec(self, target: SkyCoord) -> None:
         slew_radec_via_altaz(self, target, self._require_site(), self._clock, self._rate)
@@ -450,8 +509,8 @@ class SynScanMount:
         pos, still = self._still_seconds()
         if still < STILL_TIME_S:
             return False
-        if self._pending_final is not None:
-            return True  # a backwards goto ends short of its target: the finishing move follows
+        if self._pending_final is not None or self._hop_intermediate:
+            return True  # ends short of its target (backwards goto) or is only a hop on the way
         target = self._goto_target
         if target is None or pos.separation(target) <= NEAR_TARGET:
             return True
@@ -466,6 +525,8 @@ class SynScanMount:
     def _slew_in_progress(self) -> bool:
         """Is a goto running, including the positive finishing move after a backwards one?"""
         if self._goto_running():
+            return True
+        if self._start_next_hop():
             return True
         return self._start_final_approach()
 
@@ -534,6 +595,8 @@ class SynScanMount:
             self._ack(b"M")
             self._goto_target = None
             self._pending_final = None
+            self._waypoints = []
+            self._hop_intermediate = False
             self._stop_rates()
             if self._tracking:
                 self._lock_target()

@@ -15,7 +15,7 @@ from okapi.mount.base import MountError
 from okapi.mount.synscan import SynScanMount
 from okapi.mount.transport import SerialTransport, TracingTransport, Transport
 from okapi.sensors.nmea import NmeaGps
-from okapi.solve.astap import AstapSolver
+from okapi.solve.astap import TELESCOPE_FOCAL_LENGTH_MM, AstapSolver, Optics
 
 
 class TargetRecorder:
@@ -71,6 +71,7 @@ def make_hardware_rig(
     astap_path: str = "astap_cli",
     gps_baud: int = 9600,
     trace: Callable[[str], None] | None = None,
+    focal_length: u.Quantity = TELESCOPE_FOCAL_LENGTH_MM * u.mm,
 ) -> HardwareRig:
     """``trace``, when given, is called with every command and reply on the hand control."""
     clock = SystemClock()
@@ -87,7 +88,9 @@ def make_hardware_rig(
         mount=mount,
         driver=driver,
         camera=GPhotoCamera(clock),
-        solver=AstapSolver(hint=mount.hint, astap_path=astap_path),
+        solver=AstapSolver(
+            hint=mount.hint, astap_path=astap_path, optics=Optics(focal_length=focal_length)
+        ),
         gps=NmeaGps(next_line),
         settings=ExposureSettings(exposure, iso),
         _gps_serial=gps_serial,

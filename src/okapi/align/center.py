@@ -16,7 +16,7 @@ from okapi.coords import radec_to_altaz, wrap180
 from okapi.mount.base import MountProtocol
 from okapi.solve.base import SolveError, SolveResult, SolverProtocol
 
-DEFAULT_TOLERANCE = 15 * u.arcsec  # about 20 T3i pixels at 1200 mm
+DEFAULT_TOLERANCE = 15 * u.arcsec  # about 40 T3i pixels at 2400 mm
 DEFAULT_SETTLE_TIMEOUT = 180 * u.s
 
 
