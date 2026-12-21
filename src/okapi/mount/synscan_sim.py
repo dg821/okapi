@@ -51,6 +51,7 @@ class FakeHandset:
         return_pause_s: float | None = None,
         rate_scale: float = 1.0,
         restart_loss_s: float = 0.0,
+        late: str = "",
     ) -> None:
         self.mount = mount
         self._clock = clock
@@ -68,6 +69,10 @@ class FakeHandset:
         self.return_pause_s = return_pause_s
         self.rate_scale = rate_scale  # the axes turn at this fraction of the commanded rate
         self.restart_loss_s = restart_loss_s  # each rate command stalls the axes this long
+        # command letters whose reply comes too late: the driver has given up on it by then, and
+        # it arrives after the next command is sent (so it is read as that command's reply)
+        self.late = late
+        self._late_reply = b""
         self._return_to: AltAzPosition | None = None
         self._return_at: float | None = None
         self.tracking_mode = 0
@@ -83,6 +88,8 @@ class FakeHandset:
     # -- Transport ---------------------------------------------------------------------------
     def write(self, data: bytes) -> None:
         self._out.clear()  # like the real transport: stale replies are dropped
+        self._out.extend(self._late_reply)  # ...but one that arrives after the flush is kept
+        self._late_reply = b""
         self._in.extend(data)
         while self._in:
             n = command_length(self._in[0])
@@ -92,7 +99,11 @@ class FakeHandset:
             del self._in[:n]
             self.commands.append(cmd)
             if not self.silent:
-                self._out.extend(self._handle(cmd))
+                reply = self._handle(cmd)
+                if chr(cmd[0]) in self.late:
+                    self._late_reply += reply
+                else:
+                    self._out.extend(reply)
 
     def read_reply(self, timeout: float, length: int | None = None) -> bytes:
         if length:

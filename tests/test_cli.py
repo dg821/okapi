@@ -214,3 +214,8 @@ def test_scan_refuses_an_unknown_mode():
               "--exposure", "5", "--mode", "nonsense", "--dry-run"],
     )  # fmt: skip
     assert r.exit_code == 2 and "--mode must be one of" in r.output
+
+
+def test_calibrate_accepts_trace_in_a_dry_run():
+    r = CliRunner().invoke(app, ["calibrate", "--dry-run", "--trace"])
+    assert r.exit_code == 0, r.output

@@ -52,6 +52,11 @@ class SerialTransport:
             raise TransportTimeoutError(f"no complete reply within {timeout:.1f} s (got {data!r})")
         return bytes(data)
 
+    def drain(self, wait: float = 1.0) -> None:
+        """Wait a moment for a late reply to a command we gave up on, then throw it away."""
+        time.sleep(wait)
+        self._serial.reset_input_buffer()
+
     def close(self) -> None:
         self._serial.close()
 
@@ -78,6 +83,12 @@ class TracingTransport:
             raise
         self._log(f"  <- {reply!r}  ({time.monotonic() - self._sent_at:.2f} s)")
         return reply
+
+    def drain(self, wait: float = 1.0) -> None:
+        drain = getattr(self._inner, "drain", None)
+        if drain is not None:
+            self._log(f"  .. waiting {wait:g} s for a late reply, then discarding it")
+            drain(wait)
 
     def close(self) -> None:
         self._inner.close()

@@ -13,7 +13,7 @@ from okapi.camera.gphoto import GPhotoCamera
 from okapi.clock import SystemClock
 from okapi.mount.base import MountError
 from okapi.mount.synscan import SynScanMount
-from okapi.mount.transport import SerialTransport
+from okapi.mount.transport import SerialTransport, TracingTransport, Transport
 from okapi.sensors.nmea import NmeaGps
 from okapi.solve.astap import AstapSolver
 
@@ -70,9 +70,12 @@ def make_hardware_rig(
     iso: int = 1600,
     astap_path: str = "astap_cli",
     gps_baud: int = 9600,
+    trace: Callable[[str], None] | None = None,
 ) -> HardwareRig:
+    """``trace``, when given, is called with every command and reply on the hand control."""
     clock = SystemClock()
-    driver = SynScanMount(SerialTransport(mount_port), clock)
+    port: Transport = SerialTransport(mount_port)
+    driver = SynScanMount(TracingTransport(port, trace) if trace else port, clock)
     mount = TargetRecorder(driver)
     gps_serial = serial.serial_for_url(gps_port, baudrate=gps_baud, timeout=2.0)
 

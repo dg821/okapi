@@ -5,7 +5,7 @@ from astropy.coordinates import SkyCoord
 from okapi.coords import AltAzPosition, altaz_to_radec, radec_to_altaz
 from okapi.mount.base import MountError, MountLimitError
 from okapi.mount.fake import FakeMount
-from okapi.mount.synscan import SynScanMount
+from okapi.mount.synscan import NoReplyError, SynScanMount
 from okapi.mount.synscan_protocol import ProtocolError, Version, decode_angle
 from okapi.mount.synscan_sim import FakeHandset
 from okapi.sim import make_synscan_rig
@@ -698,3 +698,79 @@ def test_a_goto_with_a_site_works_on_a_handset_that_acks_oddly():
     goal = AltAzPosition(100 * u.deg, 40 * u.deg)
     result = run_goto(mount, r.clock, altaz=goal, site=r.site)
     assert result.error.to_value(u.arcsec) < 5
+
+
+# -- a reply that arrives one command late (seen on the real older handset) ----------------------
+def _late_rig(**kw):
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, firmware=Version(2, 2, 0), model=1)
+    handset = FakeHandset(r.physical, r.clock, firmware=Version(2, 2, 0), model=1, **kw)
+    return r, SynScanMount(handset, r.clock)
+
+
+def test_a_stale_acknowledgement_ahead_of_a_position_reply_is_discarded():
+    r, mount = _late_rig(late="H")
+    mount.set_site(r.site)
+    mount.set_time(r.clock.now())  # H is answered late, after the driver has given up
+    pos = mount.get_altaz()  # its '#' arrives first; the position is behind it
+    assert pos.separation(r.physical.true_altaz()) < 0.01 * u.deg
+    assert mount.resyncs == 1
+    assert any("slipped out of step" in w for w in mount.warnings)
+    assert mount.get_altaz() is not None and mount.resyncs == 1  # and it stays in step
+
+
+def test_a_stale_position_reply_ahead_of_an_acknowledgement_is_discarded():
+    _, mount = _late_rig(late="z")
+    with pytest.raises(NoReplyError):
+        mount._exchange(b"z")  # the position arrives late: no answer, and no retry here
+    mount.stop_axes()  # P gets the stale position first, and its own '#' behind it
+    assert mount.resyncs == 1
+    assert not any("expected '#'" in w for w in mount.warnings)
+
+
+def test_replies_in_step_cause_no_resync_and_no_warning():
+    _, mount = _late_rig()
+    mount.get_altaz()
+    mount.stop_axes()
+    assert mount.resyncs == 0 and not any("slipped" in w for w in mount.warnings)
+
+
+def test_a_lone_hash_with_nothing_behind_it_is_still_reported_as_malformed():
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3, firmware=Version(2, 2, 0), model=1)
+
+    class HashOnly(FakeHandset):
+        def _handle(self, cmd: bytes) -> bytes:
+            return b"#" if cmd[:1] == b"z" else super()._handle(cmd)
+
+    mount = SynScanMount(HashOnly(r.physical, r.clock, firmware=Version(2, 2, 0), model=1), r.clock)
+    with pytest.raises(MountError, match="malformed"):
+        mount.get_altaz()
+
+
+def test_the_driver_waits_for_a_late_reply_once_per_command_it_never_got_an_answer_to():
+    class Counting(FakeHandset):
+        drains = 0
+
+        def drain(self, wait: float = 1.0) -> None:
+            Counting.drains += 1
+
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3)
+    mount = SynScanMount(Counting(r.physical, r.clock, ignores="wh"), r.clock)
+    for _ in range(3):
+        with pytest.raises(NoReplyError):
+            mount._exchange(b"w")
+    with pytest.raises(NoReplyError):
+        mount._exchange(b"h")
+    assert Counting.drains == 2  # one for w, one for h
+
+
+def test_closing_reports_that_the_axes_could_not_be_stopped_instead_of_raising():
+    class Garbage(FakeHandset):
+        def _handle(self, cmd: bytes) -> bytes:
+            return b"7254FC00,22B6CD00#" if cmd[:1] == b"P" else super()._handle(cmd)
+
+    r = make_synscan_rig(frame_rotation=(0 * u.deg,) * 3)
+    handset = Garbage(r.physical, r.clock)
+    mount = SynScanMount(handset, r.clock)
+    mount.close()  # must not raise
+    assert handset.closed
+    assert any("could not zero the axis rates" in w for w in mount.warnings)

@@ -88,6 +88,7 @@ def calibrate(
     fallback_lat: float | None = typer.Option(None, help="Site latitude if GPS has no fix, deg"),
     fallback_lon: float | None = typer.Option(None, help="Site longitude (east +), deg"),
     fallback_height: float = typer.Option(0.0, help="Site height, metres"),
+    trace: bool = typer.Option(False, "--trace", help="Print every command and reply."),
 ) -> None:
     """Run the start-of-night calibration: GPS site/time, two-star alignment, verification."""
     if not dry_run and not (mount_port and gps_port):
@@ -102,7 +103,7 @@ def calibrate(
         else None
     )
     if not dry_run:
-        _calibrate_hardware(mount_port, gps_port, exposure * u.s, iso, astap_path, fallback)
+        _calibrate_hardware(mount_port, gps_port, exposure * u.s, iso, astap_path, fallback, trace)
         return
     rig = make_sim_rig()
     try:
@@ -300,8 +301,6 @@ def goto(
     opened: Any = None
     setup: _NightSetup | None = None
     if align:
-        if trace:
-            typer.echo("note: --trace is not available with --align", err=True)
         setup, cal = _open_calibrated(
             dry_run=dry_run,
             mount_port=mount_port,
@@ -309,6 +308,7 @@ def goto(
             astap_path=astap_path,
             fallback=fallback,
             satellites=[],
+            trace=trace,
         )
         opened, clock, site, source = cal.mount, setup.clock, cal.site, "aligned"
     elif dry_run:
@@ -468,6 +468,7 @@ def _calibrate_hardware(
     iso: int,
     astap_path: str,
     fallback: Any,
+    trace: bool = False,
 ) -> None:
     try:
         rig = make_hardware_rig(
@@ -476,6 +477,7 @@ def _calibrate_hardware(
             exposure=exposure,
             iso=iso,
             astap_path=astap_path,
+            trace=typer.echo if trace else None,
         )
     except (MountError, OSError) as e:
         typer.echo(f"could not open the hardware: {e}", err=True)
@@ -551,8 +553,15 @@ def _simulated_setup(satellites: list[Target]) -> _NightSetup:
     )
 
 
-def _hardware_setup(mount_port: str, gps_port: str, astap_path: str, fallback: Any) -> _NightSetup:
-    hw = make_hardware_rig(mount_port=mount_port, gps_port=gps_port, astap_path=astap_path)
+def _hardware_setup(
+    mount_port: str, gps_port: str, astap_path: str, fallback: Any, trace: bool = False
+) -> _NightSetup:
+    hw = make_hardware_rig(
+        mount_port=mount_port,
+        gps_port=gps_port,
+        astap_path=astap_path,
+        trace=typer.echo if trace else None,
+    )
 
     def calibrate_and_follow() -> Any:
         report = run_calibration(
@@ -591,6 +600,7 @@ def _open_calibrated(
     astap_path: str,
     fallback: Any,
     satellites: list[Target],
+    trace: bool = False,
 ) -> tuple[_NightSetup, Any]:
     """Open the rig (real or simulated) and run the nightly calibration. Returns the setup, which
     the caller must close, and the calibration report (its ``mount`` is the aligned mount)."""
@@ -601,7 +611,7 @@ def _open_calibrated(
         setup = (
             _simulated_setup(satellites)
             if dry_run
-            else _hardware_setup(mount_port, gps_port, astap_path, fallback)
+            else _hardware_setup(mount_port, gps_port, astap_path, fallback, trace)
         )
     except (MountError, OSError) as e:
         typer.echo(f"could not open the hardware: {e}", err=True)

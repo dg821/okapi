@@ -112,3 +112,18 @@ the known loss (`LEGACY_RESTART_LOSS_S` = 0.5 s over the 5 s cycle, about 11 %).
 still re-aimed every step. The 0.5 s is one measurement on one handset: `ratetest --resend 5`
 should now read about 90 %. Unexplained: the mount also lurched about 140 arcsec in one cycle on
 one axis every 30 s or so, then was pulled back; the cause (stick-slip?) is not known.
+
+### Refinement: a reply that arrives one command late (found in `okapi calibrate`)
+
+`calibrate` failed with `malformed position reply b'#'` on a `z`, and then, while closing, `expected
+'#' after b'P', got b'7254FC00,22B6CD00#'`: every reply was one command behind. A reply that comes
+after the driver has stopped waiting (the older handset leaves `H`, `w`, `h` and `t` unanswered, and
+may answer some of them late) is read as the answer to the next command, and the stream stays
+shifted. Which command it was in this case is not known: the run had no `--trace`.
+
+The driver now (1) waits a second after giving up on a command, once per command letter, then drops
+what arrived (`SerialTransport.drain`); (2) treats a lone `#` as the answer to a query (`z`, `e`,
+`L`...), or data as the answer to a command that only acknowledges (`P`, `b`, `T`...), as the late
+reply of an earlier command, reads once more and uses that, counting it in `resyncs` and warning;
+(3) does not let a failure to zero the axes while closing replace the original error: it warns
+loudly instead. `okapi calibrate --trace` and `goto --align --trace` print every byte.

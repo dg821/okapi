@@ -17,6 +17,7 @@ mid-track. Use the mount as a context manager, or call ``close()``, so the rates
 """
 
 import contextlib
+import re
 import threading
 from dataclasses import dataclass
 
@@ -51,6 +52,12 @@ from okapi.mount.synscan_protocol import (
 from okapi.mount.transport import Transport, TransportTimeoutError
 from okapi.pointing import PointingModel
 
+RESYNC_TIMEOUT_S = 1.5  # how long to wait for the real reply behind a stale one
+# Commands whose reply is data, never a bare "#"; and commands whose reply is "#" (or ESC, "#").
+# A bare "#" for the first kind, or data for the second, is the late reply of an earlier command.
+_DATA_COMMANDS = frozenset(b"zeVmJLwht")
+_ACK_COMMANDS = frozenset(b"PbBTWHMRrSs")
+_DATA_REPLY = re.compile(rb"^(?:[0-9A-F]{8},[0-9A-F]{8}|[0-9A-F]{6},[0-9A-F]{6}|[01])#$")
 REPLY_TIMEOUT_S = 5.5  # the document: be prepared to wait up to 5 s
 MAX_TRACK_ERROR = 0.25 * u.deg  # farther than this from the aim and tracking is declared lost
 MAX_TRACK_RATE = 1.0 * u.deg / u.s
@@ -138,6 +145,8 @@ class SynScanMount:
         self._clock = clock
         self._rate = assumed_slew_rate
         self._period = track_period
+        self._never_answered: set[bytes] = set()
+        self.resyncs = 0  # replies that arrived one command late and were discarded
         self._last_step: float | None = None
         self.last_rates: tuple[float, float] | None = None  # arcsec/s az, alt: the last step
         self._background = background_tracking
@@ -170,10 +179,44 @@ class SynScanMount:
             for _ in range(retries + 1):
                 self._t.write(cmd)
                 try:
-                    return self._t.read_reply(REPLY_TIMEOUT_S, length)
+                    reply = self._t.read_reply(REPLY_TIMEOUT_S, length)
                 except TransportTimeoutError:
                     continue
+                return self._resync(cmd, reply, length)
+            self._drain(cmd)
         raise NoReplyError(f"hand control did not answer {cmd[:1]!r}")
+
+    def _drain(self, cmd: bytes) -> None:
+        """After giving up on a command, let a reply that is merely late arrive and discard it, so
+        it is not read as the answer to the next command. Done once per command letter: a handset
+        that never answers it (the older ones, for w, h and t) would otherwise cost a wait each."""
+        if cmd[:1] in self._never_answered:
+            return
+        self._never_answered.add(cmd[:1])
+        drain = getattr(self._t, "drain", None)
+        if drain is not None:
+            drain()
+
+    def _resync(self, cmd: bytes, reply: bytes, length: int | None) -> bytes:
+        """A reply that does not fit its command is the late reply of an earlier one, and the
+        real reply is behind it: one lone "#" for a query, or data for a command that only
+        acknowledges. Read once more and use that."""
+        letter = cmd[0] if cmd else 0
+        stale = (letter in _DATA_COMMANDS and reply == b"#" and length is None) or (
+            letter in _ACK_COMMANDS and _DATA_REPLY.match(reply) is not None
+        )
+        if not stale:
+            return reply
+        try:
+            real = self._t.read_reply(RESYNC_TIMEOUT_S, length)
+        except TransportTimeoutError:
+            return reply  # nothing behind it: let the caller report what it got
+        self.resyncs += 1
+        self._warn_once(
+            "the handset's replies had slipped out of step by one (a late reply was read as the "
+            "answer to the next command); the driver discarded it and carried on"
+        )
+        return real
 
     def _optional(self, cmd: bytes, *, length: int | None = None) -> bytes | None:
         """Ask once; ``None`` if this handset does not answer at all. For queries that only older
@@ -664,6 +707,12 @@ class SynScanMount:
         """Zero the axis rates (they would otherwise keep running) and close the port."""
         try:
             self.stop_tracking()
+        except MountError as e:  # ProtocolError and NoReplyError are MountErrors
+            # Do not let this hide what went wrong before: say it loudly and close the port.
+            self._warn_once(
+                f"could not zero the axis rates on closing ({e}): if the telescope is still "
+                "turning, switch the hand control off"
+            )
         finally:
             self._t.close()
 
