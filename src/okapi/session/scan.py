@@ -20,6 +20,13 @@ Two ways of following the sky while a tile is exposed (``mode``):
               it was at ``t_ref``) and the mount tracks each one. The result is a coherent patch
               of sky, with stars as points. Tiles that set below the altitude limit before their
               turn are skipped and reported.
+``aimed``     The tiles are fixed in the sky as in ``sidereal`` but the mount does not track:
+              before every frame it is slewed to where the tile will be at the middle of that
+              exposure, and holds still. The tile is centred at mid-exposure and the sky drifts
+              by half the exposure's worth (7.5 arcsec per second of exposure) to either side.
+              Stars trail by the whole drift (15 arcsec per second of exposure), so a frame this
+              way is for coverage, and for a mount that cannot track well (the older handset);
+              it is not for plate solving unless the exposure is about a second.
 ``rate``      The mount holds each Az/Alt tile without tracking. Geostationary satellites do not
               move in the Az/Alt frame of a site on the ground, so at this "GEO rate" they stay
               fixed on the sensor while the stars trail. The scan covers the same Az/Alt patch
@@ -54,7 +61,10 @@ from okapi.frames import make_frame_id, metadata_for, write_in_folder
 from okapi.mount.base import MAX_ALTITUDE, MIN_ALTITUDE, MountError, MountLimitError, MountProtocol
 from okapi.solve.base import SolveError, SolverProtocol
 
-MODES = ("sidereal", "rate")
+MODES = ("sidereal", "rate", "aimed")
+AIM_TOLERANCE_S = 3.0  # a slew this far from its guess is re-aimed (3 s is 45 arcsec)
+AIM_FIX_S = 5.0  # a short correction move: slew and settle
+SKY_MODES = ("sidereal", "aimed")  # the tile is fixed in the sky, not on the horizon
 T3I_SENSOR = (22.3 * u.mm, 14.9 * u.mm)  # APS-C, width x height
 
 
@@ -321,6 +331,7 @@ class ScanConfig:
     solve: bool = True
     solve_give_up_after: int = 5  # consecutive failures before solving is switched off
     seed: int = 0  # dither offsets are reproducible, so a resumed scan repeats them
+    aim_overhead: u.Quantity = 20 * u.s  # first guess of slew + settle + camera start; learned
 
 
 @dataclass
@@ -452,6 +463,35 @@ def run_scan(
             )
         return None
 
+    # Aimed mode: how long a slew and settle take (learned; the first guess is rough), how long the
+    # camera takes to start after the mount has settled (learned), and when it last settled.
+    timing = {"slew": float(config.aim_overhead.to_value(u.s)), "fix": AIM_FIX_S, "camera": 2.0}
+    settled_at: list[Time] = []
+
+    def aim_ahead(target: SkyCoord) -> float:
+        """Slew to where ``target`` will be at the middle of the next exposure and return the
+        lead used (seconds from the slew command to mid-exposure). The slew is aimed with the
+        duration of the last one; if the guess was off by more than a few seconds, which at 15
+        arcsec/s is a visible error, a short second move re-aims with the real timings. What the
+        last move took is the guess for the next frame, so successive frames of a tile (small
+        moves) settle on a good estimate and a move to a new tile is corrected once."""
+        half = float(spec.exposure.to_value(u.s)) / 2
+        mount.stop_tracking()
+        lead, took = 0.0, 1.0
+        for attempt in range(2):
+            began = clock.now()
+            guess = timing["slew"] if attempt == 0 else timing["fix"]
+            lead = guess + timing["camera"] + half
+            mount.slew_altaz(radec_to_altaz(target, site, began + lead * u.s))
+            mount.wait_until_settled(config.settle_timeout)
+            took = min(max(float((clock.now() - began).to_value(u.s)), 1.0), 120.0)
+            timing["slew" if attempt == 0 else "fix"] = took
+            if abs(took - guess) <= AIM_TOLERANCE_S:
+                break
+        timing["slew"] = took  # the last (smallest) move is the best guess for the next frame
+        settled_at[:] = [clock.now()]
+        return lead
+
     def do_tile(tile: Tile | SkyTile) -> None:
         nonlocal solving, solve_failures
         key = str(tile.index)
@@ -459,7 +499,8 @@ def run_scan(
         if done >= spec.frames_per_tile or key in state["skipped"]:
             return
         sky_ref, pos = aim_of(tile)
-        sky = sky_ref if spec.mode == "sidereal" else None
+        sky = sky_ref if spec.mode in SKY_MODES else None
+        aimed = spec.mode == "aimed"
         try:
             if sky is not None:
                 alt_now = radec_to_altaz(sky, site, clock.now()).alt
@@ -469,9 +510,10 @@ def run_scan(
                     report.skipped_tiles[tile.index] = why
                     save()
                     return
-                mount.slew_radec(sky)
-                mount.wait_until_settled(config.settle_timeout)
-                mount.start_tracking()
+                if not aimed:  # aimed tiles are slewed to, frame by frame, below
+                    mount.slew_radec(sky)
+                    mount.wait_until_settled(config.settle_timeout)
+                    mount.start_tracking()
             else:
                 mount.stop_tracking()
                 mount.slew_altaz(pos)
@@ -489,9 +531,23 @@ def run_scan(
         # move while tracking would lose the sky's drift during the move.
         offset = np.zeros(2)
         for k in range(done, spec.frames_per_tile):
+            lead = 0.0
             if spec.dither > 0 * u.arcsec and k > 0:
                 rng = np.random.default_rng((config.seed, tile.index, k))
                 offset = rng.uniform(-1.0, 1.0, 2) * spec.dither.to_value(u.arcsec)
+            if aimed and sky is not None:
+                try:
+                    lead = aim_ahead(
+                        sky.spherical_offsets_by(offset[0] * u.arcsec, offset[1] * u.arcsec)
+                    )
+                except MountLimitError as e:
+                    state["skipped"][key] = str(e)
+                    report.skipped_tiles[tile.index] = str(e)
+                    save()
+                    return
+                except MountError as e:
+                    raise _AbortError(f"mount error on tile {tile.index}: {e}") from e
+            elif spec.dither > 0 * u.arcsec and k > 0:
                 try:
                     if sky is not None:
                         mount.slew_radec(
@@ -512,6 +568,9 @@ def run_scan(
                     raise _AbortError(f"mount error while dithering tile {tile.index}: {e}") from e
             settings = ExposureSettings(spec.exposure, spec.iso)
             image = capture(settings)
+            if aimed and image is not None and settled_at:  # how long the camera takes to start
+                started = float((image.start_time - settled_at[0]).to_value(u.s))
+                timing["camera"] = min(max(started, 0.5), 30.0)
             if image is None:
                 report.warnings.append(f"tile {tile.index} frame {k + 1}: camera failed, skipped")
                 continue
@@ -539,6 +598,7 @@ def run_scan(
                 "nominal_dec_deg": float(nominal.dec.deg),  # type: ignore[attr-defined]
                 "dither_arcsec": [float(offset[0]), float(offset[1])],
                 "dither_frame": "radec" if sky is not None else "altaz",
+                "aim_lead_s": lead,
                 "mount_az_deg": meta.mount_az_deg,
                 "mount_alt_deg": meta.mount_alt_deg,
                 "mount_ra_deg": meta.mount_ra_deg,

@@ -9,6 +9,7 @@ import astropy.units as u
 import numpy as np
 import pytest
 from astropy.coordinates import SkyCoord
+from astropy.time import Time
 from astropy.wcs import WCS
 
 from okapi.coords import AltAzPosition, altaz_to_radec, radec_to_altaz
@@ -605,3 +606,97 @@ def test_a_sky_scan_resumes_and_will_not_share_a_folder_with_a_horizon_scan(tmp_
     assert again.frames == 0 and again.aborted is None
     other = scan(rig, cal, spec(), tmp_path)
     assert other.aborted and "different scan" in other.aborted
+
+
+# -- aimed mode: sky-fixed tiles without tracking ------------------------------------------
+def _mid_exposure_error_arcsec(rec, site) -> float:
+    """How far the held mount points from the tile's sky centre at the middle of the exposure."""
+    mid = Time(rec["start_time_utc"], scale="utc") + rec["exposure_s"] / 2 * u.s
+    held = altaz_to_radec(
+        AltAzPosition(rec["mount_az_deg"] * u.deg, rec["mount_alt_deg"] * u.deg), site, mid
+    )
+    centre = SkyCoord(rec["nominal_ra_deg"] * u.deg, rec["nominal_dec_deg"] * u.deg)
+    return float(held.separation(centre).to_value(u.arcsec))
+
+
+def test_an_aimed_scan_does_not_track_yet_stays_on_its_sky_tile_through_the_night(tmp_path):
+    rig, cal = make_rig()
+    s = sky_spec(mode="aimed", frames_per_tile=6, **_sky_around(rig, cal, half=0.1))
+    rep = scan(rig, cal, s, tmp_path, config=ScanConfig(solve=False))
+    assert rep.aborted is None
+    recs = manifest(tmp_path)
+    assert all(r["tracking"] is False and r["mode"] == "aimed" for r in recs)
+    # the mount moved between frames to follow the tile, and held still during each
+    azs = [r["mount_az_deg"] for r in recs]
+    assert max(azs) - min(azs) > 0.05
+    errors = [_mid_exposure_error_arcsec(r, cal.site) for r in recs]
+    assert max(errors[1:]) < 60  # after the first frame has taught it the overhead
+    assert errors[0] < 600  # the first guess (20 s of slew and settle) is rough but close
+    # the same scan held in Az/Alt walks away from the tile at the sidereal rate
+    rig2, cal2 = make_rig()
+    held = scan(
+        rig2,
+        cal2,
+        sky_spec(mode="rate", frames_per_tile=6, **_sky_around(rig2, cal2, half=0.1)),
+        tmp_path / "rate",
+        config=ScanConfig(solve=False),
+    )
+    assert held.aborted is None
+    tiles = json.loads((tmp_path / "rate" / "scan_state.json").read_text())["tiles"]
+    drifts = []
+    for r in manifest(tmp_path / "rate"):
+        centre = tiles[r["tile"]]
+        r = {**r, "nominal_ra_deg": centre["ra_deg"], "nominal_dec_deg": centre["dec_deg"]}
+        drifts.append(_mid_exposure_error_arcsec(r, cal2.site))
+    assert drifts[-1] > 5 * max(errors[1:])  # the horizon-held tile walked off the sky tile
+
+
+def test_aimed_frames_record_the_lead_and_the_overhead_is_learned(tmp_path):
+    rig, cal = make_rig()
+    s = sky_spec(mode="aimed", frames_per_tile=3, **_sky_around(rig, cal, half=0.1))
+    scan(rig, cal, s, tmp_path, config=ScanConfig(solve=False))
+    leads = [r["aim_lead_s"] for r in manifest(tmp_path)]
+    assert all(lead > 10 for lead in leads)  # the half exposure plus the overhead
+    assert leads[0] != leads[-1]  # the first guess is replaced by what the moves really took
+
+
+def test_an_aimed_scan_with_dither_offsets_each_frame_on_the_sky(tmp_path):
+    rig, cal = make_rig()
+    s = sky_spec(
+        mode="aimed", frames_per_tile=4, dither=40 * u.arcsec, **_sky_around(rig, cal, half=0.1)
+    )
+    scan(rig, cal, s, tmp_path, config=ScanConfig(solve=False))
+    recs = manifest(tmp_path)
+    assert recs[0]["dither_arcsec"] == [0.0, 0.0] and recs[1]["dither_arcsec"] != [0.0, 0.0]
+    assert all(r["dither_frame"] == "radec" for r in recs)
+
+
+def test_an_aimed_azalt_scan_fixes_its_tiles_in_the_sky_as_of_the_start(tmp_path):
+    rig, cal = make_rig()
+    s = spec(az_max=100.4 * u.deg, alt_max=40.3 * u.deg, frames_per_tile=4, mode="aimed")
+    scan(rig, cal, s, tmp_path, config=ScanConfig(solve=False))
+    recs = manifest(tmp_path)
+    assert max(r["nominal_ra_deg"] for r in recs) - min(r["nominal_ra_deg"] for r in recs) < 1e-9
+    assert max(_mid_exposure_error_arcsec(r, cal.site) for r in recs[1:]) < 60
+
+
+def test_an_aimed_scan_resumes(tmp_path):
+    rig, cal = make_rig()
+    s = sky_spec(mode="aimed", frames_per_tile=2, **_sky_around(rig, cal, half=0.1))
+    first = scan(rig, cal, s, tmp_path, config=ScanConfig(solve=False))
+    again = scan(rig, cal, s, tmp_path, config=ScanConfig(solve=False))
+    assert first.frames > 0 and again.frames == 0 and again.aborted is None
+
+
+def test_an_aimed_tile_that_has_set_is_skipped_and_reported(tmp_path):
+    rig, cal = make_rig()
+    s = sky_spec(
+        mode="aimed", ra_min=0 * u.deg, ra_max=1 * u.deg, dec_min=-80 * u.deg, dec_max=-79 * u.deg
+    )
+    rep = scan(rig, cal, s, tmp_path, config=ScanConfig(solve=False))
+    assert rep.frames == 0 and rep.skipped_tiles
+
+
+def test_modes_are_validated():
+    with pytest.raises(ValueError, match="mode"):
+        spec(mode="nonsense")

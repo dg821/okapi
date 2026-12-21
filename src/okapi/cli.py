@@ -978,7 +978,9 @@ def scan(
     mode: str = typer.Option(
         "sidereal",
         help="sidereal: track the sky, stars are points. "
-        "rate: hold Az/Alt (GEO rate), geostationary objects stay put and stars trail",
+        "rate: hold Az/Alt (GEO rate), geostationary objects stay put and stars trail. "
+        "aimed: sky-fixed tiles with no tracking: each frame is aimed ahead to where its tile "
+        "will be at mid-exposure and the mount holds still (stars trail)",
     ),
     iso: int = typer.Option(1600, help="ISO"),
     frames: int = typer.Option(1, help="Frames at each tile"),
@@ -988,7 +990,7 @@ def scan(
     solve: bool | None = typer.Option(
         None,
         "--solve/--no-solve",
-        help="Plate-solve each frame (default: on for sidereal, off for rate; "
+        help="Plate-solve each frame (default: on for sidereal, off for rate and aimed; "
         "trailed stars rarely solve)",
     ),
     out: Path = typer.Option(Path("data/scan"), help="Output directory (resumes if it exists)"),
@@ -1101,6 +1103,52 @@ def scan(
     typer.echo(format_scan(report))
     if report.aborted:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def lights(
+    frames: int = typer.Option(..., help="Number of frames to take"),
+    exposure: float = typer.Option(..., help="Length of each frame, seconds (30 or less)"),
+    iso: int = typer.Option(1600, help="ISO: use the same for the darks, bias and flats"),
+    target: str = typer.Option("", help="Name of the object, stored with each frame"),
+    out: Path = typer.Option(Path("data/scan"), help="Output directory (frames go in lights/)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Use a simulated camera."),
+) -> None:
+    """Take N frames of one target with the camera only (the mount is not touched).
+
+    For an object the hand control is tracking. Frames are saved one at a time, so Ctrl-C keeps
+    what has been taken, and running it again adds more."""
+    from okapi.session.lights import run_lights
+    from okapi.solve.astap import rawpy_decoder
+
+    if dry_run:
+        camera: Any = BrightnessCamera(SimClock(Time("2026-06-21T04:30:00", scale="utc")))
+        decode = decode_npy
+    else:
+        camera, decode = _make_camera(), rawpy_decoder(2)
+    try:
+        report = run_lights(
+            camera,
+            out,
+            frames=frames,
+            exposure=exposure * u.s,
+            iso=iso,
+            target=target,
+            decode=decode,
+            say=typer.echo,
+        )
+    except ValueError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(code=2) from e
+    except CameraError as e:
+        typer.echo(f"camera error: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    except KeyboardInterrupt:
+        typer.echo("interrupted: the frames already taken are saved", err=True)
+        raise typer.Exit(code=130) from None
+    typer.echo(f"{report.taken} frame(s) in {report.folder}")
+    for w in report.warnings:
+        typer.echo(f"warning: {w}")
 
 
 @app.command()

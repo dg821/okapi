@@ -194,3 +194,23 @@ def test_mount_info_checks_the_handsets_site_and_time_against_the_gps(monkeypatc
 def test_mount_info_without_a_site_does_not_check():
     result = CliRunner().invoke(app, ["mount-info", "--dry-run"])
     assert result.exit_code == 0 and "check:" not in result.stdout
+
+
+def test_scan_accepts_the_aimed_mode_and_leaves_solving_off():
+    r = CliRunner().invoke(
+        app,
+        [
+            "scan", "--ra-min", "80", "--ra-max", "81", "--dec-min", "-2", "--dec-max", "-1",
+            "--exposure", "5", "--mode", "aimed", "--dry-run",
+        ],
+    )  # fmt: skip
+    assert r.exit_code == 0, r.output
+    assert "plate-solved: 0" in r.stdout
+
+
+def test_scan_refuses_an_unknown_mode():
+    r = CliRunner().invoke(
+        app, ["scan", "--az-min", "1", "--az-max", "2", "--alt-min", "30", "--alt-max", "31",
+              "--exposure", "5", "--mode", "nonsense", "--dry-run"],
+    )  # fmt: skip
+    assert r.exit_code == 2 and "--mode must be one of" in r.output

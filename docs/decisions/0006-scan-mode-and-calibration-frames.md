@@ -60,3 +60,22 @@ objects stay put. Deep-sky imaging also needs dithering and dark, bias and flat 
   Before this fix, slews through the pointing model bypassed the recorder, so the hint stayed on the
   last alignment star and every hinted solve fell through to a slow blind search. It affects
   `okapi night` as well.
+
+### Addendum: a third mode, `aimed` (no tracking, sky-fixed tiles)
+
+The range convention (Az/Alt or RA/Dec) and the mode are separate choices, and both are fixed at
+the scan's `t_ref`: every tile centre is converted to both frames as of `t_ref`, `sidereal` follows
+the sky position and `rate` holds the horizon position computed at `t_ref`. So an RA/Dec scan in
+`rate` mode is right only at the start: the tiles drift off the sky at 15 degrees an hour.
+
+`aimed` keeps the tiles fixed in the sky without tracking. Before every frame (dithered frames
+included) the mount is slewed to where the tile will be at the *middle* of that exposure and holds
+still, so the sky drifts half the exposure's worth to either side (7.5 arcsec per second of
+exposure) and stars trail by all of it (15 arcsec per second), as in `rate`. GEO objects stay put
+as in `rate`. It exists because Pi-driven tracking on the older handset is not good enough for
+exposures of tens of seconds (`okapi goto --track`: drift mostly 5-15 arcsec, with jumps of
+110-200 arcsec about every 20 s). The lead is the slew-and-settle time of the previous move, plus
+the camera start-up time, plus half the exposure; if a slew took more than 3 s longer or shorter
+than guessed, a short second move re-aims with the real timings. In simulation the error settles
+at about 18 arcsec from the second frame. Solving is off by default (trails of 15 arcsec per second
+defeat the solver beyond about a second).

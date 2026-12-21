@@ -185,7 +185,7 @@ def find_flat_exposure(
     return exposure * u.s, frac, f"flat light is {side}: reached {frac:.0%} of the range"
 
 
-def _sidecar(kind: str, index: int, image: CapturedImage, **extra: object) -> str:
+def frame_sidecar(kind: str, index: int, image: CapturedImage, **extra: object) -> str:
     return json.dumps(
         {
             "kind": kind,
@@ -213,7 +213,7 @@ def _take_set(
 ) -> float | None:
     """Take ``count`` frames, number them after what is already in the folder, and return the
     median level (as a fraction of the sensor range) of the last frame when it can be decoded."""
-    taken = _last_number(folder, kind)
+    taken = last_frame_number(folder, kind)
     last: float | None = None
     for i in range(count):
         image = camera.capture(settings)
@@ -229,12 +229,12 @@ def _take_set(
             folder,
             f"{kind}_{taken + i + 1:04d}",
             image,
-            _sidecar(kind, taken + i + 1, image, **extra),
+            frame_sidecar(kind, taken + i + 1, image, **extra),
         )
     return last
 
 
-def _last_number(folder: Path, kind: str) -> int:
+def last_frame_number(folder: Path, kind: str) -> int:
     """Highest frame number already in ``folder`` (0 if none)."""
     nums = [
         int(m.group(1))

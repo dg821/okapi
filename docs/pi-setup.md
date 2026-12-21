@@ -90,10 +90,16 @@ not stop a night: `tmux new -s night`, run `okapi night ...`, detach with Ctrl-B
   lists the tiles and a rough time without touching anything. Drop `--preview` and add the ports to
   run it. `--mode sidereal` tracks the stars, `--mode rate` holds Az/Alt (geostationary objects stay put).
   `--frames N --dither 20` takes N frames per tile, each offset by up to 20 arcsec.
+  `--mode aimed` keeps sky-fixed tiles (RA/Dec scans) without tracking: each frame is aimed ahead
+  to where its tile will be at mid-exposure and the mount holds still; stars trail, GEO objects stay put.
 - Run `uv run okapi calframes --darks 20 --dark-exposure 15 --bias 20 --out data/scan` with the
   telescope capped (same ISO and exposure as the lights). Flats are optional: `--flats 20` with a
   light panel or white tablet over the aperture; the exposure is found automatically.
 - The results (`lights/ darks/ biases/ flats/ manifest.jsonl`) go straight into Siril.
+
+- Frames of one target the hand control is tracking: `uv run okapi lights --frames 20 --exposure 10
+  --iso 1600 --target M42 --out data/scan` takes 20 frames with the camera alone (the mount is not
+  touched) into `data/scan/lights/`, with the median of each shown. Run again to add more.
 
 ## 8. Measuring the shutter delay (do this once, on a clear night)
 1. Get a fresh TLE for a bright LEO satellite (the ISS, from celestrak.org) and a pass time.
