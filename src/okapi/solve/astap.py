@@ -76,7 +76,7 @@ TELESCOPE_FOCAL_LENGTH_MM = 2400.0
 
 @dataclass(frozen=True)
 class Optics:
-    """Defaults: Orion XT10g with a 2x Barlow (about 2400 mm) and a Canon T3i (22.3 mm / 5184 px)."""
+    """Defaults: XT10g with a 2x Barlow (about 2400 mm) and a Canon T3i (22.3 mm / 5184 px)."""
 
     focal_length: u.Quantity = TELESCOPE_FOCAL_LENGTH_MM * u.mm
     pixel_size: u.Quantity = 4.3 * u.um  # unbinned pixel pitch

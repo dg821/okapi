@@ -59,6 +59,10 @@ as `scan` first, so its Az/Alt and RA/Dec are true.
 - Bulb mode (exposures over 30 s) is untested: plan files cap exposures at 30 s.
 
 ## 6b. Bench tests without the telescope
+- **Untracked frames trail.** At 2400 mm stars drift about 15 arcsec per second of exposure (about
+  20 binned pixels), and the plate solver needs them nearly round. `calibrate` (and `goto --align`,
+  `night`, `scan`) therefore align with 0.5 s at ISO 6400; use the same for `snap --solve`, on a
+  bright star. A 4 s frame of an untracked sky will not solve.
 - `uv run okapi snap --exposure 2 --iso 1600` takes one frame and stores the RAW in `data/snaps/`;
   it prints the decoded size, median, and how many pixels hit the maximum (saturation).
 - `uv run okapi snap --solve --focal-length 50` also plate-solves it blind. Give the focal length of

@@ -17,6 +17,12 @@ from okapi.mount.transport import SerialTransport, TracingTransport, Transport
 from okapi.sensors.nmea import NmeaGps
 from okapi.solve.astap import TELESCOPE_FOCAL_LENGTH_MM, AstapSolver, Optics
 
+# The mount is not tracking while the alignment frames are taken, so stars trail about 15 arcsec per
+# second of exposure at 2400 mm (about 20 binned pixels): the solver needs them nearly round, hence
+# short and sensitive. Dim stars are lost, which is why the alignment stars are bright ones.
+ALIGN_EXPOSURE_S = 0.5
+ALIGN_ISO = 6400
+
 
 class TargetRecorder:
     """Proxy for a mount that tells the plate solver where the telescope should be pointing (the
@@ -66,8 +72,8 @@ def make_hardware_rig(
     *,
     mount_port: str,
     gps_port: str,
-    exposure: u.Quantity = 2 * u.s,
-    iso: int = 1600,
+    exposure: u.Quantity = ALIGN_EXPOSURE_S * u.s,
+    iso: int = ALIGN_ISO,
     astap_path: str = "astap_cli",
     gps_baud: int = 9600,
     trace: Callable[[str], None] | None = None,

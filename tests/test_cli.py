@@ -201,7 +201,7 @@ def test_scan_accepts_the_aimed_mode_and_leaves_solving_off():
         app,
         [
             "scan", "--ra-min", "80", "--ra-max", "81", "--dec-min", "-2", "--dec-max", "-1",
-            "--exposure", "5", "--mode", "aimed", "--dry-run",
+            "--exposure", "5", "--mode", "aimed", "--dry-run", "--focal-length", "1200",
         ],
     )  # fmt: skip
     assert r.exit_code == 0, r.output
@@ -211,7 +211,7 @@ def test_scan_accepts_the_aimed_mode_and_leaves_solving_off():
 def test_scan_refuses_an_unknown_mode():
     r = CliRunner().invoke(
         app, ["scan", "--az-min", "1", "--az-max", "2", "--alt-min", "30", "--alt-max", "31",
-              "--exposure", "5", "--mode", "nonsense", "--dry-run"],
+              "--focal-length", "1200", "--exposure", "5", "--mode", "nonsense", "--dry-run"],
     )  # fmt: skip
     assert r.exit_code == 2 and "--mode must be one of" in r.output
 
@@ -228,3 +228,17 @@ def test_calibration_commands_accept_the_focal_length_with_a_barlow():
     ):
         r = CliRunner().invoke(app, args)
         assert r.exit_code == 0, (args, r.output)
+
+
+def test_alignment_frames_default_to_a_short_sensitive_exposure():
+    import inspect
+
+    from okapi.hardware import ALIGN_EXPOSURE_S, ALIGN_ISO, make_hardware_rig
+
+    # untracked stars trail ~15 arcsec/s at 2400 mm; the plate solver needs them nearly round
+    assert ALIGN_EXPOSURE_S <= 1.0 and ALIGN_ISO >= 3200
+    defaults = inspect.signature(make_hardware_rig).parameters
+    assert defaults["exposure"].default.to_value("s") == ALIGN_EXPOSURE_S
+    assert defaults["iso"].default == ALIGN_ISO
+    help_text = CliRunner().invoke(app, ["calibrate", "--help"]).output
+    assert "0.5" in help_text and "6400" in help_text

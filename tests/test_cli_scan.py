@@ -14,7 +14,11 @@ AREA = ["--az-min", "100", "--az-max", "100.6", "--alt-min", "40", "--alt-max", 
 
 
 def run(*args):
-    return CliRunner().invoke(app, list(args))
+    # These tests describe a 1 degree field (the telescope without its Barlow), so pin it.
+    pinned = (
+        ("--focal-length", "1200") if args[:1] == ("scan",) and "--focal-length" not in args else ()
+    )
+    return CliRunner().invoke(app, [*args, *pinned])
 
 
 def test_preview_lists_the_tiles_and_touches_no_hardware(tmp_path):

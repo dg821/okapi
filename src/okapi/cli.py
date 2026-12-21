@@ -24,7 +24,7 @@ from okapi.clock import SimClock, SystemClock
 from okapi.coords import AltAzPosition, altaz_to_radec, site_from_geodetic
 from okapi.direction import DirectionError, parse_alt, parse_az, parse_dec, parse_ra
 from okapi.focus import FocusStep, pixel_scale, watch_focus
-from okapi.hardware import make_hardware_rig
+from okapi.hardware import ALIGN_EXPOSURE_S, ALIGN_ISO, make_hardware_rig
 from okapi.mount.base import MountError
 from okapi.mount.handset_check import check_handset_site
 from okapi.mount.synscan import SynScanMount
@@ -82,8 +82,10 @@ def calibrate(
     ),
     mount_port: str = typer.Option("", help="Hand control serial device, e.g. /dev/ttyUSB0"),
     gps_port: str = typer.Option("", help="GPS NMEA serial device, e.g. /dev/ttyACM0"),
-    exposure: float = typer.Option(2.0, help="Alignment exposure, seconds"),
-    iso: int = typer.Option(1600, help="Alignment ISO"),
+    exposure: float = typer.Option(
+        ALIGN_EXPOSURE_S, help="Alignment exposure, seconds (short: the mount is not tracking)"
+    ),
+    iso: int = typer.Option(ALIGN_ISO, help="Alignment ISO"),
     astap_path: str = typer.Option("astap_cli", help="ASTAP command-line executable"),
     focal_length: float = typer.Option(
         TELESCOPE_FOCAL_LENGTH_MM, help="Focal length in mm, with the 2x Barlow"
