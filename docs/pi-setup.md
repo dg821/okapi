@@ -101,6 +101,14 @@ not stop a night: `tmux new -s night`, run `okapi night ...`, detach with Ctrl-B
   --iso 1600 --target M42 --out data/scan` takes 20 frames with the camera alone (the mount is not
   touched) into `data/scan/lights/`, with the median of each shown. Run again to add more.
 
+- Planets and the Moon: `uv run okapi bodies data/scan/lights/light_0001.cr2 --body jupiter` solves
+  a sidereal-stare frame, predicts each body from the ephemeris and the site (read from the frame's
+  `.json` sidecar, or give `--time --exposure --lat --lon`), centroids the brightest compact source near
+  the predicted pixel, and prints measured minus predicted in arcseconds east/north. `--json FILE`
+  appends the results. It needs round stars to solve, so not frames from `--mode rate` or `aimed`.
+  The built-in ephemeris has not been checked against JPL's: treat the offset as measured minus
+  that ephemeris. The Sun is deliberately not offered.
+
 ## 8. Measuring the shutter delay (do this once, on a clear night)
 1. Get a fresh TLE for a bright LEO satellite (the ISS, from celestrak.org) and a pass time.
 2. Run a plan that stares at the pass with short exposures (5-10 s) so each streak is a timed

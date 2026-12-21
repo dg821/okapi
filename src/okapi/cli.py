@@ -1,6 +1,7 @@
 """Command-line entry point."""
 
 import contextlib
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +17,7 @@ from okapi import __version__, bench
 from okapi import doctor as doc
 from okapi.astrometry.observation import Observation, read_observations
 from okapi.astrometry.timing import TimingError, estimate_time_offset
-from okapi.camera.base import CameraError, ExposureSettings
+from okapi.camera.base import CameraError, CapturedImage, ExposureSettings
 from okapi.camera.fake import BrightnessCamera, DefocusCamera
 from okapi.camera.gphoto import GPhotoCamera, run_gphoto2
 from okapi.clock import SimClock, SystemClock
@@ -954,6 +955,126 @@ def solve_command(
     """Plate-solve an existing RAW image (blind unless a hint is given as RA/Dec or Az/Alt)."""
     hint = _hint_from_options(file, ra, dec, az, alt, lat, lon, height, time)
     _run_solve(file, ExposureSettings(exposure * u.s, 1600), astap_path, focal_length, hint, radius)
+
+
+@app.command()
+def bodies(
+    file: Path = typer.Argument(..., help="A RAW frame (.cr2) of a sidereal stare (round stars)"),
+    body: list[str] = typer.Option(
+        [], "--body", help="Planet or moon to look for (repeat); default: all of them"
+    ),
+    lat: float | None = typer.Option(
+        None, help="Site latitude, deg (default: the frame's sidecar)"
+    ),
+    lon: float | None = typer.Option(None, help="Site longitude, east + (default: the sidecar)"),
+    height: float = typer.Option(0.0, help="Site height, metres"),
+    time: str | None = typer.Option(
+        None, help="UTC time the exposure started (default: the sidecar's start_time_utc)"
+    ),
+    exposure: float | None = typer.Option(None, help="Exposure, seconds (default: the sidecar)"),
+    focal_length: float = typer.Option(1200.0, help="Focal length in mm"),
+    ra: str | None = typer.Option(None, help="Solve hint: right ascension"),
+    dec: str | None = typer.Option(None, help="Solve hint: declination"),
+    radius: float = typer.Option(10.0, help="Solve search radius around the hint, degrees"),
+    search: float = typer.Option(40.0, help="Look this far (arcsec) around each prediction"),
+    ephemeris: str = typer.Option(
+        "builtin", help="astropy ephemeris: builtin, or de440 (download)"
+    ),
+    json_out: Path | None = typer.Option(None, "--json", help="Append the results here, as JSON"),
+    astap_path: str = typer.Option("astap_cli", help="ASTAP command-line executable"),
+) -> None:
+    """Measure the positions of planets or the Moon in a frame, against the ephemeris.
+
+    The frame is plate-solved, each body is predicted from the ephemeris and the site, and the
+    brightest compact source near the predicted pixel is centroided. The offset is measured minus
+    predicted, in arcseconds east and north. A body that is not in the frame is reported as such."""
+    from okapi.astrometry.bodies import BODIES, BodyError, measure_bodies
+
+    sidecar: dict[str, Any] = {}
+    side_path = file.with_suffix(".json")
+    if side_path.exists():
+        with contextlib.suppress(OSError, ValueError):
+            sidecar = json.loads(side_path.read_text())
+    try:
+        start = Time(time or sidecar["start_time_utc"], scale="utc")
+        exp_s = float(exposure if exposure is not None else sidecar["exposure_s"])
+        site_lat = float(lat if lat is not None else sidecar["site_lat_deg"])
+        site_lon = float(lon if lon is not None else sidecar["site_lon_deg"])
+    except (KeyError, ValueError) as e:
+        typer.echo(
+            f"need the frame's start time, exposure and site: give --time, --exposure, --lat and "
+            f"--lon (missing or unreadable: {e})",
+            err=True,
+        )
+        raise typer.Exit(code=2) from e
+    wanted = tuple(b.lower() for b in body) or BODIES
+    bad = [b for b in wanted if b not in BODIES]
+    if bad:
+        typer.echo(f"unknown body {bad[0]!r}; choose from {', '.join(BODIES)}", err=True)
+        raise typer.Exit(code=2)
+    hint = _hint_from_options(file, ra, dec, None, None, None, None, 0.0, None)
+    site_h = float(sidecar.get("site_height_m", height)) if height == 0.0 else height
+    site = site_from_geodetic(site_lat, site_lon, site_h)
+    settings = ExposureSettings(exp_s * u.s, int(sidecar.get("iso", 1600)))
+    try:
+        solver = _make_solver(astap_path, focal_length, hint, radius)
+        image = CapturedImage(file.read_bytes(), file.suffix.lower(), start, settings)
+        solved = solver.solve(image)
+        decode = getattr(solver, "decoder", None)
+        pixels = decode(image) if decode is not None else None
+        if solved.wcs is None or pixels is None:
+            raise SolveError("the solver gave no pixel-to-sky mapping to measure in")
+        results = measure_bodies(
+            pixels,
+            solved.wcs,
+            start=start,
+            exposure=exp_s * u.s,
+            site=site,
+            bodies=wanted,
+            search=search * u.arcsec,
+            saturation=0.98 * 4 * 15300.0,
+            ephemeris=ephemeris,
+        )
+    except (SolveError, BodyError, OSError) as e:
+        typer.echo(f"measurement failed: {e}", err=True)
+        raise typer.Exit(code=1) from e
+    c = solved.center
+    typer.echo(
+        f"solved: centre {c.ra.deg:.4f}, {c.dec.deg:.4f} deg; mid-exposure {results[0].time.isot}"
+    )
+    records = []
+    for m in results:
+        if m.measured is None or m.offset is None:
+            typer.echo(f"{m.body:8s} {m.status}" + (f": {m.note}" if m.note else ""))
+        else:
+            typer.echo(
+                f"{m.body:8s} {m.status}: RA {m.measured.ra.deg:.5f} Dec {m.measured.dec.deg:+.5f} "
+                f"deg; measured - predicted {m.offset[0].value:+.1f} E {m.offset[1].value:+.1f} N "
+                f"arcsec; flux {m.flux:.0f}" + (f"; {m.note}" if m.note else "")
+            )
+        records.append(
+            {
+                "body": m.body,
+                "status": m.status,
+                "time_utc": m.time.utc.isot,
+                "predicted_ra_deg": float(m.predicted.ra.deg),
+                "predicted_dec_deg": float(m.predicted.dec.deg),
+                "measured_ra_deg": None if m.measured is None else float(m.measured.ra.deg),
+                "measured_dec_deg": None if m.measured is None else float(m.measured.dec.deg),
+                "offset_east_arcsec": None if m.offset is None else float(m.offset[0].value),
+                "offset_north_arcsec": None if m.offset is None else float(m.offset[1].value),
+                "flux": m.flux,
+                "saturated": m.saturated,
+                "elongation": m.elongation,
+                "note": m.note,
+                "ephemeris": ephemeris,
+                "file": str(file),
+            }
+        )
+    if json_out is not None:
+        with open(json_out, "a") as f:
+            for r in records:
+                f.write(json.dumps(r, sort_keys=True) + "\n")
 
 
 @app.command()
